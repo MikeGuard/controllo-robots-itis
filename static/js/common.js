@@ -68,13 +68,17 @@
 
   /* ---------- project files ---------- */
 
-  // Same list and limits as workspace.py (ALLOWED_EXTENSIONS, MAX_PATH_DEPTH): checking here gives the
+  // Same list and limits as workspace.py (ALLOWED_EXTENSIONS, ALLOWED_DOTFILES, MAX_PATH_DEPTH): checking here gives the
   // user the error when they name the file, instead of every later Save failing.
   const ALLOWED_EXTENSIONS = ['.py', '.txt', '.json', '.csv', '.md', '.log', '.yaml', '.yml'];
+  const ALLOWED_DOTFILES = ['.gitignore'];
+  const DEFAULT_GITIGNORE = '# Files and folders ignored when committing (still saved locally)\n*.log\n*.tmp\n*.csv\n__pycache__/\n';
   const MAX_PATH_DEPTH = 5;
 
   function languageFor(name) {
-    const ext = (String(name).split('.').pop() || '').toLowerCase();
+    const base = String(name).split('/').pop() || '';
+    if (base === '.gitignore') return 'plaintext';
+    const ext = (base.split('.').pop() || '').toLowerCase();
     if (ext === 'json') return 'json';
     if (ext === 'yaml' || ext === 'yml') return 'yaml';
     if (['txt', 'csv', 'md', 'log'].includes(ext)) return 'plaintext';
@@ -88,10 +92,15 @@
       .map((s) => s.replace(/[^a-zA-Z0-9_.-]/g, ''))
       .filter(Boolean);
     if (!segs.length) return { error: 'Enter a file name (letters, digits, _ - . only).' };
-    if (segs.some((s) => s.startsWith('.'))) return { error: 'File and folder names cannot start with a dot.' };
+    if (segs.some((s, i) => s.startsWith('.') && !(i === segs.length - 1 && ALLOWED_DOTFILES.includes(s)))) {
+      return { error: 'File and folder names cannot start with a dot.' };
+    }
     if (segs.some((s) => s.length > 64)) return { error: 'File and folder names are limited to 64 characters.' };
     if (segs.length > MAX_PATH_DEPTH) return { error: `Folders can be nested at most ${MAX_PATH_DEPTH - 1} levels deep.` };
     let last = segs[segs.length - 1];
+    if (ALLOWED_DOTFILES.includes(last)) {
+      return { name: segs.join('/') };
+    }
     if (!last.includes('.') && defaultExt) last += defaultExt;
     segs = [...segs.slice(0, -1), last];
     const dot = last.lastIndexOf('.');
@@ -100,6 +109,117 @@
       return { error: `${ext ? `"${ext}" files are` : 'Files without an extension are'} not allowed. Use one of: ${ALLOWED_EXTENSIONS.join(' ')}` };
     }
     return { name: segs.join('/') };
+  }
+
+  /* ---------- .gitignore matching (mirrors workspace.py) ---------- */
+
+  function globToRegex(pat) {
+    let out = '^';
+    let i = 0;
+    const escRe = (ch) => ch.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    while (i < pat.length) {
+      if (pat.slice(i, i + 3) === '**/') { out += '(?:.*/)?'; i += 3; }
+      else if (pat.slice(i, i + 3) === '/**') { out += '(?:/.*)?'; i += 3; }
+      else if (pat.slice(i, i + 2) === '**') { out += '.*'; i += 2; }
+      else if (pat[i] === '*') { out += '[^/]*'; i += 1; }
+      else if (pat[i] === '?') { out += '[^/]'; i += 1; }
+      else { out += escRe(pat[i]); i += 1; }
+    }
+    return new RegExp(out + '$');
+  }
+
+  function parseGitignoreRules(files) {
+    const rules = [];
+    const giPaths = Object.keys(files || {})
+      .filter((p) => p === '.gitignore' || p.endsWith('/.gitignore'))
+      .sort((a, b) => (a.split('/').length - b.split('/').length) || a.localeCompare(b));
+    for (const giPath of giPaths) {
+      const idx = giPath.lastIndexOf('/');
+      const baseDir = idx >= 0 ? giPath.slice(0, idx) : '';
+      const content = files[giPath] || '';
+      for (const rawLine of String(content).split(/\r?\n/)) {
+        let line = rawLine.trim();
+        if (!line || line.startsWith('#')) continue;
+        let negated = false;
+        if (line.startsWith('!')) { negated = true; line = line.slice(1).trim(); }
+        if (!line) continue;
+        const dirOnly = line.endsWith('/');
+        if (dirOnly) line = line.replace(/\/+$/, '');
+        if (!line) continue;
+        const anchored = line.startsWith('/') || line.includes('/');
+        if (line.startsWith('/')) line = line.replace(/^\/+/, '');
+        if (!line) continue;
+        rules.push({ baseDir, negated, dirOnly, anchored, regex: globToRegex(line) });
+      }
+    }
+    return rules;
+  }
+
+  function isIgnored(path, files, rules = null) {
+    const r = rules || parseGitignoreRules(files);
+    if (!r.length) return false;
+    const rel = String(path || '').replace(/\\/g, '/').replace(/^\/+/, '');
+    if (!rel) return false;
+    let ignored = false;
+    for (const rule of r) {
+      let sub;
+      if (rule.baseDir) {
+        if (!rel.startsWith(rule.baseDir + '/')) continue;
+        sub = rel.slice(rule.baseDir.length + 1);
+      } else {
+        sub = rel;
+      }
+      if (!sub) continue;
+      const parts = sub.split('/');
+      const dirParts = parts.slice(0, -1);
+      const dirPrefixes = dirParts.map((_, i) => parts.slice(0, i + 1).join('/'));
+      const basename = parts[parts.length - 1];
+      let matched = false;
+      if (rule.dirOnly) {
+        matched = (rule.anchored ? dirPrefixes : dirParts).some((p) => rule.regex.test(p));
+      } else if (rule.anchored) {
+        matched = rule.regex.test(sub) || dirPrefixes.some((p) => rule.regex.test(p));
+      } else {
+        matched = rule.regex.test(basename) || dirParts.some((seg) => rule.regex.test(seg));
+      }
+      if (matched) ignored = !rule.negated;
+    }
+    return ignored;
+  }
+
+  function ignoredFiles(files) {
+    const out = new Set();
+    const rules = parseGitignoreRules(files);
+    if (!rules.length) return out;
+    for (const k of Object.keys(files || {})) {
+      if (isIgnored(k, files, rules)) out.add(k);
+    }
+    return out;
+  }
+
+  function filterIgnoredFiles(files) {
+    const rules = parseGitignoreRules(files);
+    if (!rules.length) return { tracked: { ...(files || {}) }, ignored: [] };
+    const tracked = {};
+    const ignored = [];
+    for (const [k, v] of Object.entries(files || {})) {
+      if (isIgnored(k, files, rules)) ignored.push(k);
+      else tracked[k] = v;
+    }
+    ignored.sort();
+    return { tracked, ignored };
+  }
+
+  function trackedFileSet(fs) {
+    if (!fs) return { files: {}, entry: null };
+    const { tracked } = filterIgnoredFiles(fs.files || {});
+    const names = Object.keys(tracked);
+    return { files: tracked, entry: names.length ? resolveEntry(tracked, fs.entry) : null };
+  }
+
+  function markIgnored(root, ignoredSet) {
+    if (!root) return;
+    root.querySelectorAll('[data-file]').forEach((el) => el.classList.toggle('is-ignored', ignoredSet.has(el.dataset.file)));
   }
 
   // The file a project runs: the requested one if it exists, else main.py, else the first .py, else the first file.
@@ -367,7 +487,9 @@
 
   const api = {
     esc, notify, stamp, relTime, statusBadge, STATUS, apiJson,
-    ALLOWED_EXTENSIONS, languageFor, cleanFileName, resolveEntry, fileSet, sameFileSet, changedFiles, markModified,
+    ALLOWED_EXTENSIONS, ALLOWED_DOTFILES, DEFAULT_GITIGNORE,
+    languageFor, cleanFileName, resolveEntry, fileSet, sameFileSet, changedFiles, markModified,
+    parseGitignoreRules, isIgnored, ignoredFiles, filterIgnoredFiles, trackedFileSet, markIgnored,
     createFileBuffer, createLogModel, createLogView, LOG_MODES,
   };
   if (typeof window !== 'undefined') window.Common = api;

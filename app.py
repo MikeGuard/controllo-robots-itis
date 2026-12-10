@@ -122,6 +122,7 @@ class WorkspaceCreateRequest(BaseModel):
     entry_point: Optional[str] = "main.py"
     robot_model: Optional[str] = None
     template: Optional[str] = None
+    include_gitignore: bool = False
 
 
 class WorkspaceSaveRequest(BaseModel):
@@ -706,7 +707,8 @@ async def create_workspace_project(
             payload.files,
             payload.entry_point or "main.py",
             payload.robot_model,
-            payload.template
+            payload.template,
+            include_gitignore=payload.include_gitignore
         )
     except workspace.WorkspaceError as e:
         raise _ws_error(e)
@@ -1028,7 +1030,16 @@ async def submit_code(payload: SubmissionRequest):
     files = payload.files or {}
     entry_point = (payload.entry_point or "main.py").strip()
 
-    errors = project_code_errors(files, payload.code)
+    if files and any(p == ".gitignore" or p.endswith("/.gitignore") for p in files):
+        tracked, _ = workspace.filter_ignored_files(files)
+        if not tracked:
+            raise HTTPException(status_code=400, detail="All project files are ignored by .gitignore; nothing to submit.")
+        files_to_submit = tracked
+        entry_point = workspace.resolve_entry_point(files_to_submit, entry_point)
+    else:
+        files_to_submit = files
+
+    errors = project_code_errors(files_to_submit, payload.code)
     if errors:
         return JSONResponse(
             status_code=422,
@@ -1036,21 +1047,21 @@ async def submit_code(payload: SubmissionRequest):
         )
 
     code_to_save = payload.code
-    if files and entry_point in files and files[entry_point].strip():
-        code_to_save = files[entry_point]
+    if files_to_submit and entry_point in files_to_submit and files_to_submit[entry_point].strip():
+        code_to_save = files_to_submit[entry_point]
 
     # Determine robot model
     model = (payload.robot_model or "").strip().lower()
     if model not in ("ur", "niryo"):
-        model = workspace.detect_robot_model(code_to_save + " " + " ".join(files.values()))
+        model = workspace.detect_robot_model(code_to_save + " " + " ".join(files_to_submit.values()))
 
     sub_id = await database.create_submission(
         student_name=student_name,
         task_id=program_name,
         code=code_to_save,
         robot_model=model,
-        files=payload.files,
-        entry_point=payload.entry_point or "main.py",
+        files=files_to_submit if payload.files is not None else None,
+        entry_point=entry_point or "main.py",
         project_name=(payload.project_name or None),
         commit_message=(payload.commit_message or "")
     )
@@ -1544,6 +1555,7 @@ class RepoCreateRequest(BaseModel):
     robot_model: Optional[str] = "ur"
     files: Optional[Dict[str, str]] = None
     entry_point: Optional[str] = "main.py"
+    include_gitignore: bool = False
 
 
 class RepoRenameRequest(BaseModel):
@@ -1575,21 +1587,39 @@ def _validate_commit_files(files: Dict[str, str], entry_point: str):
         cleaned = workspace.clean_files(files)
     except workspace.WorkspaceError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    entry = workspace.resolve_entry_point(cleaned, entry_point)
-    errors = project_code_errors(cleaned)
+    tracked, ignored = workspace.filter_ignored_files(cleaned)
+    if not tracked:
+        raise HTTPException(status_code=400, detail="All project files are ignored by .gitignore; nothing to commit.")
+    entry = workspace.resolve_entry_point(tracked, entry_point)
+    errors = project_code_errors(tracked)
     if errors:
         raise HTTPException(status_code=422, detail="Safety or syntax check failed: " + "; ".join(errors[:5]))
-    return cleaned, entry
+    return cleaned, tracked, ignored, entry
 
 
-def _working_copy_info(owner: str, project: str) -> Optional[Dict[str, Any]]:
+def _working_copy_info(owner: str, project: str, branch: str = "main") -> Optional[Dict[str, Any]]:
     try:
-        if not workspace.project_exists(owner, project):
+        if not workspace.working_copy_exists(owner, project, branch):
             return None
-        data = workspace.load_project(owner, project)
+        data = workspace.load_working_copy(owner, project, branch)
     except workspace.WorkspaceError:
         return None
     return {"files_count": len(data["files"]), "entry_point": data["entry_point"], "robot_model": data.get("robot_model") or "ur"}
+
+
+def _merge_preserved_ignored(owner: str, project: str, branch: str, base_files: Dict[str, str], actor: str) -> Dict[str, str]:
+    """Preserves ignored local files on disk when someone else commits from a snapshot without them."""
+    wc_files = dict(base_files)
+    if actor.lower() != owner.lower() and workspace.working_copy_exists(owner, project, branch):
+        try:
+            existing_wc = workspace.load_working_copy(owner, project, branch).get("files") or {}
+            rules = workspace.parse_gitignore_rules(wc_files)
+            for k, v in existing_wc.items():
+                if k not in wc_files and workspace.is_ignored(k, wc_files, rules=rules):
+                    wc_files[k] = v
+        except workspace.WorkspaceError:
+            pass
+    return wc_files
 
 
 @app.get("/api/repos")
@@ -1619,10 +1649,12 @@ async def create_repo(payload: RepoCreateRequest, authorization: Optional[str] =
     if await database.list_commits(owner, project, limit=1):
         raise HTTPException(status_code=409, detail="A project with this name already exists.")
     model = payload.robot_model if payload.robot_model in ("ur", "niryo") else "ur"
-    files = payload.files or {"main.py": ""}
-    cleaned, entry = _validate_commit_files(files, payload.entry_point or "main.py")
+    files = dict(payload.files) if payload.files else {"main.py": ""}
+    if payload.include_gitignore and ".gitignore" not in files:
+        files[".gitignore"] = workspace.DEFAULT_GITIGNORE
+    cleaned, tracked, ignored, entry = _validate_commit_files(files, payload.entry_point or "main.py")
     cid = await database.create_submission(
-        student_name=owner, task_id=project, code=cleaned[entry], robot_model=model, files=cleaned, entry_point=entry,
+        student_name=owner, task_id=project, code=tracked[entry], robot_model=model, files=tracked, entry_point=entry,
         project_name=project, commit_message="Initial commit", branch="main", parent_id=None, author=session["username"])
     await broadcast_to_admins({"type": "new_submission", "id": cid})
     return {"owner": owner, "project": project, "commit_id": cid}
@@ -1632,8 +1664,10 @@ async def create_repo(payload: RepoCreateRequest, authorization: Optional[str] =
 async def get_repo(owner: str, project: str, authorization: Optional[str] = Header(default=None)):
     repo_session(authorization, owner)
     branches = await database.list_branches(owner, project)
+    for b in branches:
+        b["has_working_copy"] = workspace.working_copy_exists(owner, project, b["name"])
     commits = await database.list_commits(owner, project, "main", limit=1)
-    wc = _working_copy_info(owner, project)
+    wc = _working_copy_info(owner, project, "main")
     if not commits and not wc and len(branches) == 1:
         raise HTTPException(status_code=404, detail="Project not found.")
     return {"owner": owner, "project": project, "default_branch": "main", "branches": branches, "working_copy": wc,
@@ -1659,13 +1693,68 @@ async def get_repo_commit(owner: str, project: str, commit_id: int, authorizatio
 
 
 @app.get("/api/repos/{owner}/{project}/working-copy")
-async def get_repo_working_copy(owner: str, project: str, authorization: Optional[str] = Header(default=None)):
+async def get_repo_working_copy(owner: str, project: str, branch: str = "main", authorization: Optional[str] = Header(default=None)):
     repo_session(authorization, owner)
-    wc = _working_copy_info(owner, project)
-    if not wc:
+    if not workspace.working_copy_exists(owner, project, branch):
         raise HTTPException(status_code=404, detail="No working copy.")
-    data = workspace.load_project(owner, project)
+    try:
+        data = workspace.load_working_copy(owner, project, branch)
+    except workspace.WorkspaceError as e:
+        raise HTTPException(status_code=404, detail=str(e))
     return {"files": data["files"], "entry_point": data["entry_point"], "robot_model": data.get("robot_model") or "ur"}
+
+
+@app.put("/api/repos/{owner}/{project}/working-copy")
+async def save_repo_working_copy(
+    owner: str,
+    project: str,
+    payload: WorkspaceSaveRequest,
+    branch: str = "main",
+    authorization: Optional[str] = Header(default=None),
+):
+    """Saves files locally into the working copy of `branch` without creating a commit."""
+    session = repo_session(authorization, owner)
+    target_branch = (branch or "main").strip() or "main"
+    if target_branch.lower() != "main":
+        branches = {b["name"].lower(): b["name"] for b in await database.list_branches(owner, project)}
+        if target_branch.lower() not in branches:
+            raise HTTPException(status_code=404, detail=f"Branch '{target_branch}' does not exist.")
+        target_branch = branches[target_branch.lower()]
+    else:
+        target_branch = "main"
+
+    try:
+        saved = workspace.save_working_copy(
+            owner, project, payload.files, payload.entry_point, payload.robot_model, branch=target_branch
+        )
+    except workspace.WorkspaceError as e:
+        raise _ws_error(e)
+
+    if target_branch == "main" and not await _owner_is_admin(owner) and session["username"].lower() != owner.lower():
+        ep = saved["entry_point"]
+        entry_code = saved["files"].get(ep) or next(iter(saved["files"].values()), "")
+        await broadcast_to_student(owner, {
+            "type": "code_synced",
+            "code": entry_code,
+            "files": saved["files"],
+            "project_name": project,
+            "project": project,
+            "task_id": project,
+            "entry_point": ep,
+            "robot_model": saved["robot_model"],
+            "message": "Instructor saved code locally in Code Studio.",
+        })
+
+    _, ignored = workspace.filter_ignored_files(saved["files"])
+    return {
+        "owner": owner,
+        "project": project,
+        "branch": target_branch,
+        "files": saved["files"],
+        "entry_point": saved["entry_point"],
+        "robot_model": saved["robot_model"],
+        "ignored_files": ignored,
+    }
 
 
 @app.post("/api/repos/{owner}/{project}/commits")
@@ -1676,7 +1765,7 @@ async def create_repo_commit(owner: str, project: str, payload: CommitRequest, a
     if branch.lower() not in branches:
         raise HTTPException(status_code=404, detail=f"Branch '{branch}' does not exist.")
     branch = branches[branch.lower()]["name"]
-    cleaned, entry = _validate_commit_files(payload.files, payload.entry_point or "main.py")
+    cleaned, tracked, ignored, entry = _validate_commit_files(payload.files, payload.entry_point or "main.py")
 
     head = branches[branch.lower()]["head_id"]
     parent = payload.parent_id if payload.parent_id is not None else head
@@ -1685,25 +1774,34 @@ async def create_repo_commit(owner: str, project: str, payload: CommitRequest, a
     existing = await database.list_commits(owner, project, limit=1)
     model = payload.robot_model if payload.robot_model in ("ur", "niryo") else (existing[0]["robot_model"] if existing else "ur")
     cid = await database.create_submission(
-        student_name=owner, task_id=project, code=cleaned[entry], robot_model=model, files=cleaned, entry_point=entry,
+        student_name=owner, task_id=project, code=tracked[entry], robot_model=model, files=tracked, entry_point=entry,
         project_name=project, commit_message=(payload.message or "").strip(), branch=branch, parent_id=parent,
         author=session["username"])
 
     synced = False
     if branch == "main":
-        # Same live-sync the instructor had before: a commit on main refreshes the student's working copy.
+        # Same live-sync the instructor had before: a commit on main refreshes the student's working copy while keeping ignored files.
+        wc_files = _merge_preserved_ignored(owner, project, "main", cleaned, session["username"])
         try:
             if workspace.project_exists(owner, project) or not await _owner_is_admin(owner):
-                workspace.save_project(owner, project, cleaned, entry, model)
+                workspace.save_working_copy(owner, project, wc_files, entry, model, branch="main")
                 synced = not await _owner_is_admin(owner)
         except workspace.WorkspaceError:
             pass
         if synced and session["username"].lower() != owner.lower():
-            await broadcast_to_student(owner, {"type": "code_synced", "code": cleaned[entry], "files": cleaned, "project_name": project,
-                                               "project": project, "task_id": project, "entry_point": entry, "robot_model": model,
+            await broadcast_to_student(owner, {"type": "code_synced", "code": wc_files.get(entry, tracked[entry]), "files": wc_files,
+                                               "project_name": project, "project": project, "task_id": project,
+                                               "entry_point": entry, "robot_model": model,
                                                "message": "Instructor updated code in Code Studio."})
+    else:
+        if workspace.working_copy_exists(owner, project, branch):
+            wc_files = _merge_preserved_ignored(owner, project, branch, cleaned, session["username"])
+            try:
+                workspace.save_working_copy(owner, project, wc_files, entry, model, branch=branch)
+            except workspace.WorkspaceError:
+                pass
     await broadcast_to_admins({"type": "new_submission", "id": cid})
-    return {"commit_id": cid, "branch": branch, "parent_id": parent, "synced_to_student": synced}
+    return {"commit_id": cid, "branch": branch, "parent_id": parent, "synced_to_student": synced, "ignored_files": ignored}
 
 
 @app.post("/api/repos/{owner}/{project}/branches")
@@ -1730,6 +1828,7 @@ async def delete_repo_branch(owner: str, project: str, name: str, authorization:
     if name.lower() == "main":
         raise HTTPException(status_code=400, detail="The main branch cannot be deleted.")
     n = await database.delete_branch(owner, project, name)
+    workspace.delete_branch_working_copy(owner, project, name)
     return {"deleted_commits": n}
 
 

@@ -266,7 +266,8 @@
                         </div>
 
                         <span id="studioCommitStatus"></span>
-                        <span id="studioDirtyBadge" class="badge hidden" data-status="pending">Uncommitted changes</span>
+                        <span id="studioDirtyBadge" class="badge hidden" data-status="pending">Unsaved locally</span>
+                        <span id="studioUncommittedBadge" class="badge hidden" data-status="pending">Uncommitted changes</span>
 
                         <!-- Retained ids used by the rest of the page -->
                         <span id="studioSyncModeBadge" class="hidden"></span><span id="studioSyncModeDot" class="hidden"></span>
@@ -281,7 +282,8 @@
                                 <option value="niryo">Niryo Ned</option>
                             </select>
                             <button id="btnStudioCheck" onclick="checkCreatorSyntax()" class="btn btn-sm">Check syntax</button>
-                            <button id="btnCommitStudio" onclick="RepoUI.openCommit()" class="btn btn-sm" title="Commit the changes in the editor (Ctrl+S)">Commit&hellip;</button>
+                            <button id="btnSaveStudio" onclick="RepoUI.saveLocal()" class="btn btn-sm" title="Save locally without committing (Ctrl+S)">Save</button>
+                            <button id="btnCommitStudio" onclick="RepoUI.openCommit()" class="btn btn-sm" title="Commit tracked changes to history">Commit&hellip;</button>
                             <button id="btnSimulateCreator" onclick="simulateCreatorCode()" class="btn btn-sm btn-primary" title="Simulate what is in the editor">Simulate</button>
                             <button id="btnExecuteStudioProject" onclick="executeCurrentStudioProject()" class="btn btn-sm btn-primary" title="Run the selected commit on the robot">Run on robot</button>
                         </div>
@@ -341,12 +343,15 @@
 <span id="studioFolderName" class="truncate font-mono">admin_default/</span>
                             </div>
                             <div id="studioFilesList" class="flex-1 overflow-y-auto p-1.5 space-y-0.5"></div>
-                            <div class="p-2 border-t border-slate-800/80 bg-slate-900/60 text-[11px] text-slate-400 flex items-center justify-between">
-                                <span id="studioFooterStats">1 file • Entry: main.py</span>
-                                <label title="Import file into project" class="cursor-pointer text-blue-400 hover:underline font-semibold">
-                                    Import
-                                    <input type="file" accept=".py,.json,.txt,.csv,.md" class="hidden" onchange="studioImportFile(event)">
-                                </label>
+                            <div class="p-2 border-t border-slate-800/80 bg-slate-900/60 text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                                <span id="studioFooterStats" class="truncate">1 file • Entry: main.py</span>
+                                <div class="flex items-center gap-2 flex-shrink-0">
+                                    <button type="button" onclick="studioToggleGitignore()" title="Create or open .gitignore" class="text-slate-400 hover:text-white font-mono">.gitignore</button>
+                                    <label title="Import file into project" class="cursor-pointer text-blue-400 hover:underline font-semibold">
+                                        Import
+                                        <input type="file" accept=".py,.json,.txt,.csv,.md,.log,.yaml,.yml,.gitignore" class="hidden" onchange="studioImportFile(event)">
+                                    </label>
+                                </div>
                             </div>
                         </div>
                         <div id="studioEditorContainer" class="flex-1 min-w-0 min-h-[380px] w-full h-full relative overflow-hidden"></div>
@@ -1371,7 +1376,7 @@ print("Gripper test finished.")
                         studioBuffer.attach();
 
                         studioEditor.addCommand(monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS, function () {
-                            RepoUI.openCommit();
+                            RepoUI.saveLocal();
                         });
 
                         if (window.ResizeObserver) {
@@ -1496,12 +1501,11 @@ print("Gripper test finished.")
             }
         }
 
-        // Edits live in the editor until committed. This only captures the editor into the project state and
-        // refreshes the "uncommitted changes" indicator; committing is explicit (Ctrl+S / Commit).
+        // Edits live in the editor until saved locally (Ctrl+S / Save) or committed (Commit…).
         function studioSaveNow(showToast = false) {
             RepoUI.capture();
             RepoUI.markEdited();
-            if (showToast) RepoUI.openCommit();
+            if (showToast) RepoUI.saveLocal();
             return true;
         }
 
@@ -1513,21 +1517,24 @@ print("Gripper test finished.")
             if (badge) badge.innerText = `${files.length} file${files.length === 1 ? '' : 's'}`;
             const tabCountBadge = document.getElementById("studioTabFilesCountBadge");
             if (tabCountBadge) tabCountBadge.innerText = files.length;
-            const changed = RepoUI.changedFiles();
+            const changed = RepoUI.markedFiles();
+            const ignored = RepoUI.ignoredFiles();
             const esc = Common.esc;
 
             // Clicks are handled by RepoUI (data-file / data-act), like the file tree.
             tabsCont.innerHTML = files.map(fname => {
                 const isActive = (fname === adminProjectState.active_file);
                 const isEntry = (fname === adminProjectState.entry_point);
+                const isIgn = ignored.has(fname);
                 return `
                     <div data-file="${esc(fname)}" data-act="open" role="tab" aria-selected="${isActive}" title="${esc(fname)}" class="group flex items-center space-x-1.5 px-3 py-1 rounded-t-lg text-xs font-mono cursor-pointer border-t border-x transition select-none ${
                         isActive
                             ? 'bg-slate-950 text-sky-400 border-slate-700 font-bold shadow-sm'
                             : 'bg-slate-900/60 text-slate-400 border-transparent hover:bg-slate-800/70 hover:text-slate-200'
-                    } ${changed.has(fname) ? 'is-modified' : ''}">
+                    } ${changed.has(fname) ? 'is-modified' : ''} ${isIgn ? 'is-ignored' : ''}">
                         <span>${esc(fname)}</span>
-                        <span class="file-dot" title="Uncommitted changes" aria-label="uncommitted changes"></span>
+                        <span class="file-dot" title="Uncommitted or unsaved changes" aria-label="uncommitted or unsaved changes"></span>
+                        <span class="file-ignored-tag" title="Ignored by .gitignore (saved locally, excluded from commits)">ignored</span>
                         ${isEntry ? '<span title="Runs when you Simulate or Run" class="px-1 py-0.5 text-[11px] rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 font-sans font-bold">ENTRY</span>' : ''}
                         ${files.length > 1 ? `<button type="button" data-act="delete" data-path="${esc(fname)}" title="Delete ${esc(fname)}" aria-label="Delete ${esc(fname)}" class="ml-1 text-slate-500 hover:text-rose-400 opacity-60 group-hover:opacity-100 transition">×</button>` : ''}
                     </div>
@@ -1550,8 +1557,21 @@ print("Gripper test finished.")
             setTimeout(() => { if (studioEditor) studioEditor.layout(); }, 30);
         }
 
+        function studioToggleGitignore() {
+            if (!RepoUI.isOpen()) { notify("Open a project first."); return; }
+            if (".gitignore" in (adminProjectState.files || {})) {
+                studioSwitchFile(".gitignore");
+                return;
+            }
+            studioBuffer.capture();
+            adminProjectState.files[".gitignore"] = Common.DEFAULT_GITIGNORE;
+            studioBuffer.load(".gitignore");
+            studioRenderFiles();
+            showActionToast('Created ".gitignore" (unsaved, not committed yet).');
+        }
+
         function studioNewFile() {
-            const name = prompt("New file name. Use folder/name.py to create it inside a folder:");
+            const name = prompt("New file name. Use folder/name.py to create it inside a folder (or .gitignore):");
             if (!name || !name.trim()) return;
             const checked = Common.cleanFileName(name, { folders: true, defaultExt: ".py" });
             if (checked.error) { notify(checked.error); return; }
@@ -1561,16 +1581,21 @@ print("Gripper test finished.")
                 return;
             }
             studioBuffer.capture();
-            adminProjectState.files[clean] = clean.endsWith('.py') ? `# ${clean}\n` : (clean.endsWith('.json') ? `{\n  "speed": 0.5\n}\n` : "");
+            let initial = "";
+            if (clean === ".gitignore" || clean.endsWith("/.gitignore")) initial = Common.DEFAULT_GITIGNORE;
+            else if (clean.endsWith(".py")) initial = `# ${clean}\n`;
+            else if (clean.endsWith(".json")) initial = `{\n  "speed": 0.5\n}\n`;
+            adminProjectState.files[clean] = initial;
             studioBuffer.load(clean);
             studioRenderFiles();
-            showActionToast(`Created file "${clean}" (not committed yet).`);
+            showActionToast(`Created file "${clean}" (unsaved, not committed yet).`);
         }
 
         function studioRenameFile(oldName) {
             const newNameInput = prompt(`Rename file "${oldName}" to:`, oldName);
             if (!newNameInput || !newNameInput.trim() || newNameInput.trim() === oldName) return;
-            const oldExt = oldName.includes(".") ? oldName.slice(oldName.lastIndexOf(".")) : ".py";
+            const dotIdx = oldName.lastIndexOf(".");
+            const oldExt = dotIdx > 0 ? oldName.slice(dotIdx) : (oldName.endsWith(".gitignore") ? "" : ".py");
             const checked = Common.cleanFileName(newNameInput, { folders: true, defaultExt: oldExt });
             if (checked.error) { notify(checked.error); return; }
             const clean = checked.name;

@@ -52,7 +52,8 @@
   const S = {
     repos: [], owner: null, project: null, adminOwned: false,
     branch: 'main', branches: [], commits: [], commitId: null,   // commitId: number | 'wc' (working copy) | null (nothing committed yet)
-    workingCopy: null, base: null, seq: 0, collapsed: new Set(), editTimer: null, model: 'ur',
+    workingCopy: null, base: null, headBase: null, headCommitId: null, branchWorkingCopy: false,
+    seq: 0, collapsed: new Set(), editTimer: null, model: 'ur',
   };
 
   const api = (path, opts) => C.apiJson(path, currentAdminToken, opts);
@@ -66,12 +67,41 @@
   function isDirty() { return isOpen() && !C.sameFileSet(current(), S.base); }
   const changedFiles = () => (isOpen() ? C.changedFiles(S.base, current().files) : new Set());
   const removedFiles = () => (isOpen() && S.base ? Object.keys(S.base.files).filter((n) => !(n in adminProjectState.files)) : []);
+  const ignoredFiles = () => (isOpen() ? C.ignoredFiles(current().files) : new Set());
   const hasCommit = () => typeof S.commitId === 'number';
   const currentCommit = () => S.commits.find((c) => c.id === S.commitId) || null;
 
+  function isUncommitted() {
+    if (!isOpen()) return false;
+    if (hasCommit() && !isDirty()) return false;
+    const cur = C.trackedFileSet(current());
+    if (!S.headBase) return Object.keys(cur.files).length > 0;
+    return !C.sameFileSet(cur, C.trackedFileSet(S.headBase));
+  }
+
+  function uncommittedChangedFiles() {
+    if (!isOpen()) return new Set();
+    const cur = C.trackedFileSet(current());
+    if (!S.headBase) return new Set(Object.keys(cur.files));
+    return C.changedFiles(C.trackedFileSet(S.headBase), cur.files);
+  }
+
+  function uncommittedRemovedFiles() {
+    if (!isOpen() || !S.headBase) return [];
+    const cur = C.trackedFileSet(current()).files;
+    const head = C.trackedFileSet(S.headBase).files;
+    return Object.keys(head).filter((n) => !(n in cur));
+  }
+
+  function markedFiles() {
+    const out = new Set(changedFiles());
+    if (isUncommitted()) uncommittedChangedFiles().forEach((f) => out.add(f));
+    return out;
+  }
+
   function confirmDiscard(what = 'continue') {
     if (!isDirty()) return true;
-    return confirm(`You have uncommitted changes in the editor. Discard them and ${what}?`);
+    return confirm(`You have unsaved changes in the editor. Discard them and ${what}?`);
   }
 
   /* ---------- loading ---------- */
@@ -98,8 +128,8 @@
     renderHeader();
   }
 
-  async function fetchVersion(id) {
-    if (id === 'wc') return api(`${repoUrl(S.owner, S.project)}/working-copy`);
+  async function fetchVersion(id, branch = S.branch) {
+    if (id === 'wc') return api(`${repoUrl(S.owner, S.project)}/working-copy?branch=${enc(branch)}`);
     return api(`${repoUrl(S.owner, S.project)}/commits/${id}`);
   }
 
@@ -118,17 +148,25 @@
       const want = (opts.branch || 'main').toLowerCase();
       const br = detail.branches.find((b) => b.name.toLowerCase() === want) || detail.branches[0];
       const list = (await api(`${repoUrl(owner, project)}/commits?branch=${enc(br.name)}`)).commits;
-      let target = opts.commitId ?? (list[0] ? list[0].id : (br.head_id ?? (detail.working_copy ? 'wc' : null)));
+      const hasBranchWc = Boolean(br.has_working_copy ?? (br.name === 'main' && detail.working_copy));
+      const headId = list[0] ? list[0].id : (br.head_id ?? null);
+      const target = opts.commitId !== undefined ? opts.commitId : (hasBranchWc ? 'wc' : headId);
       let version = null;
-      if (target !== null) {
-        const next = { owner, project }; const keep = { o: S.owner, p: S.project };
-        S.owner = next.owner; S.project = next.project;            // fetchVersion reads these
-        try { version = await fetchVersion(target); } finally { S.owner = keep.o; S.project = keep.p; }
-      }
+      let headVersion = null;
+      const keep = { o: S.owner, p: S.project };
+      S.owner = owner; S.project = project;            // fetchVersion reads these
+      try {
+        const pTarget = target !== null ? fetchVersion(target, br.name) : Promise.resolve(null);
+        const pHead = (headId !== null && headId !== target) ? fetchVersion(headId, br.name) : Promise.resolve(null);
+        [version, headVersion] = await Promise.all([pTarget, pHead]);
+        if (headId !== null && headId === target) headVersion = version;
+      } finally { S.owner = keep.o; S.project = keep.p; }
       if (seq !== S.seq) return false;                              // a newer open() superseded this one
       S.owner = owner; S.project = project; S.adminOwned = !!detail.is_admin_owned;
       S.branches = detail.branches; S.branch = br.name; S.commits = list; S.workingCopy = detail.working_copy;
       S.model = detail.robot_model || 'ur'; S.commitId = target;
+      S.headCommitId = headId; S.headBase = headVersion ? versionSet(headVersion) : null;
+      S.branchWorkingCopy = hasBranchWc;
       if (!version) {                                                // empty project: blank editor, nothing committed yet
         const ip = S.model === 'niryo' ? niryoIp : urIp;
         version = { files: { 'main.py': (S.model === 'niryo' ? CREATOR_TEMPLATES.niryo_default(ip) : CREATOR_TEMPLATES.default(ip)) }, entry_point: 'main.py', robot_model: S.model };
@@ -141,7 +179,7 @@
     }
   }
 
-  // Picking the version you are already on (with uncommitted changes) reloads it: that is "discard my changes".
+  // Picking the version you are already on (with unsaved changes) reloads it: that is "discard my changes".
   async function selectCommit(id) {
     closeAll();
     const same = id === S.commitId;
@@ -149,7 +187,7 @@
     if (!confirmDiscard(same ? 'reload this version' : 'open the other version')) return;
     const seq = ++S.seq;
     try {
-      const v = await fetchVersion(id);
+      const v = await fetchVersion(id, S.branch);
       if (seq !== S.seq) return;
       S.commitId = id;
       applyVersion(v);
@@ -172,6 +210,19 @@
       ]);
       if (S.owner !== owner || S.project !== project || S.branch !== branch) return;   // moved on meanwhile
       S.branches = detail.branches; S.workingCopy = detail.working_copy; S.commits = list.commits;
+      const curBr = S.branches.find((b) => b.name === branch);
+      S.branchWorkingCopy = Boolean(curBr && (curBr.has_working_copy ?? (curBr.name === 'main' && detail.working_copy)));
+      const newHeadId = list.commits[0] ? list.commits[0].id : (curBr ? curBr.head_id : null);
+      if (newHeadId !== S.headCommitId) {
+        if (newHeadId != null) {
+          const hv = await fetchVersion(newHeadId, branch);
+          if (S.owner !== owner || S.project !== project || S.branch !== branch) return;
+          S.headBase = versionSet(hv);
+        } else {
+          S.headBase = null;
+        }
+        S.headCommitId = newHeadId;
+      }
       renderHeader();
     } catch (_) { /* keep what we have */ }
   }
@@ -223,7 +274,7 @@
   async function newBranch() {
     closeAll();
     if (!isOpen()) return;
-    const base = hasCommit() ? S.commitId : null;
+    const base = hasCommit() ? S.commitId : (S.headCommitId || null);
     const from = base ? `commit #${base}` : (S.commitId === 'wc' ? `${S.owner}'s working copy` : `the latest commit on main`);
     const raw = prompt(`New branch name (letters, digits, - _ . /):\nIt starts from ${from}; the files in the editor come along. Main and the student are not changed.`, '');
     if (!raw || !raw.trim()) return;
@@ -234,33 +285,72 @@
       const [detail, list, baseVersion] = await Promise.all([
         api(repoUrl(owner, project)),
         api(`${repoUrl(owner, project)}/commits?branch=${enc(name)}`),
-        res.base_id != null ? fetchVersion(res.base_id) : Promise.resolve(null),
+        res.base_id != null ? fetchVersion(res.base_id, name) : Promise.resolve(null),
       ]);
       if (S.owner !== owner || S.project !== project) return;
       S.seq++;                                           // a version still loading must not land on the new branch
-      Object.assign(S, { branches: detail.branches, branch: name, commits: list.commits, workingCopy: detail.working_copy, commitId: res.base_id ?? null });
-      S.base = baseVersion ? versionSet(baseVersion) : C.fileSet({}, null);
+      const baseSet = baseVersion ? versionSet(baseVersion) : null;
+      Object.assign(S, {
+        branches: detail.branches, branch: name, commits: list.commits, workingCopy: detail.working_copy,
+        commitId: res.base_id ?? null, headCommitId: res.base_id ?? null, headBase: baseSet, branchWorkingCopy: false,
+      });
+      S.base = baseSet || C.fileSet({}, null);
       adminProjectState.submission_id = selectedSubId = hasCommit() ? S.commitId : null;
       studioRenderFileTabs(); renderTree(); renderHeader();
       showActionToast(`Switched to new branch "${name}".`);
     } catch (e) { notify('Could not create branch: ' + e.message); }
   }
 
+  async function saveLocal() {
+    if (!isOpen()) { notify('Open a project first.'); return false; }
+    closeAll();
+    const sent = current();
+    const owner = S.owner, project = S.project, branch = S.branch;
+    const model = $('creatorModelSelect') ? $('creatorModelSelect').value : S.model;
+    try {
+      await api(`${repoUrl(owner, project)}/working-copy?branch=${enc(branch)}`, {
+        method: 'PUT',
+        body: JSON.stringify({ files: sent.files, entry_point: sent.entry, robot_model: model }),
+      });
+      if (S.owner === owner && S.project === project && S.branch === branch) {
+        S.base = sent;
+        S.commitId = 'wc';
+        S.branchWorkingCopy = true;
+        if (branch === 'main') {
+          S.workingCopy = { files_count: Object.keys(sent.files).length, entry_point: sent.entry, robot_model: model };
+        }
+        selectedSubId = null;
+        adminProjectState.submission_id = null;
+        studioRenderFileTabs();
+        renderTree();
+        renderHeader();
+      }
+      showActionToast(isUncommitted() ? 'Saved locally (changes not committed yet).' : 'Saved locally.');
+      return true;
+    } catch (e) {
+      notify('Save failed: ' + e.message);
+      return false;
+    }
+  }
+
   function openCommit() {
     if (!isOpen()) { notify('Open a project first.'); return; }
     closeAll();
-    const dirty = isDirty();
+    const uncommitted = isUncommitted();
+    const trackedCount = Object.keys(C.trackedFileSet(current()).files).length;
     $('commitDialogTarget').textContent = `${S.owner}/${S.project} on ${S.branch}`;
     const notes = [];
-    if (!dirty) notes.push('No changes since the selected version.');
-    const ch = [...changedFiles()], rm = removedFiles();
+    if (trackedCount === 0) notes.push('All files are ignored by .gitignore — nothing to commit.');
+    else if (!uncommitted && S.headBase) notes.push('No uncommitted changes compared to the latest commit.');
+    const ch = [...uncommittedChangedFiles()], rm = uncommittedRemovedFiles(), ign = [...ignoredFiles()];
     if (ch.length) notes.push(`Changed: ${ch.slice(0, 6).join(', ')}${ch.length > 6 ? ', …' : ''}.`);
     if (rm.length) notes.push(`Deleted: ${rm.slice(0, 6).join(', ')}${rm.length > 6 ? ', …' : ''}.`);
+    if (ign.length) notes.push(`Ignored by .gitignore (excluded from commit): ${ign.slice(0, 6).join(', ')}${ign.length > 6 ? ', …' : ''}.`);
     if (hasCommit() && currentCommit() && currentCommit().id !== (S.commits[0] || {}).id) notes.push(`You are on an older commit (#${S.commitId}); the new commit is based on it.`);
     if (!S.adminOwned && S.branch === 'main') notes.push(`This also updates ${S.owner}'s working copy, so the student sees it.`);
     if (S.branch !== 'main') notes.push('This branch is separate: the student is not affected.');
     $('commitDialogNote').textContent = notes.join(' ');
-    $('commitDialogOk').disabled = !dirty && hasCommit();
+    $('commitDialogOk').disabled = trackedCount === 0 || (!uncommitted && !!S.headBase);
     $('commitMessage').value = '';
     $('commitDialog').classList.remove('hidden');
     $('commitMessage').focus();
@@ -273,7 +363,7 @@
   }
 
   // Creates a commit from the editor. Returns the new commit id, or null if it failed.
-  // Exactly the files sent become the baseline: anything typed while the request runs stays "uncommitted".
+  // Exactly the files sent become the baseline: anything typed while the request runs stays "unsaved".
   async function commit(message) {
     const sent = current();
     const owner = S.owner, project = S.project, branch = S.branch;
@@ -285,12 +375,17 @@
       });
       if (S.owner === owner && S.project === project && S.branch === branch) {
         S.commitId = res.commit_id; S.base = sent;
+        S.headCommitId = res.commit_id; S.headBase = C.trackedFileSet(sent);
         selectedSubId = res.commit_id; adminProjectState.submission_id = res.commit_id;
+        studioRenderFileTabs();
+        renderTree();
       }
       await refreshCommits();
       renderHeader();
       if (typeof fetchSubmissions === 'function') fetchSubmissions();
-      showActionToast(`Committed #${res.commit_id} to ${branch}${res.synced_to_student ? ` and synced to ${owner}` : ''}.`);
+      const ignCount = (res.ignored_files || []).length;
+      const ignNote = ignCount ? ` (${ignCount} ignored file${ignCount === 1 ? '' : 's'} kept locally)` : '';
+      showActionToast(`Committed #${res.commit_id} to ${branch}${res.synced_to_student ? ` and synced to ${owner}` : ''}${ignNote}.`);
       return res.commit_id;
     } catch (e) {
       notify('Commit failed, nothing was recorded: ' + e.message);
@@ -298,14 +393,16 @@
     }
   }
 
-  // Run = the selected commit, exactly. Uncommitted editor changes are committed first (after asking).
+  // Run = the selected commit, exactly. Uncommitted changes are committed first (after asking).
   async function runSelected() {
     if (!hasAdminPermission('can_execute')) { notify('Missing permission: can_execute.'); return; }
     if (!isOpen()) { notify('Open a project first.'); return; }
     let runId = S.commitId;
-    if (isDirty() || !hasCommit()) {
-      const why = !hasCommit() ? 'There is no commit to run yet.' : 'The editor has uncommitted changes.';
-      if (!confirm(`${why}\nRun executes an exact commit, so your changes will be committed to "${S.branch}" first. Continue?`)) return;
+    if (S.commitId === 'wc' && !isUncommitted() && S.commits[0]) {
+      runId = S.commits[0].id;
+    } else if (isUncommitted() || !hasCommit()) {
+      const why = !hasCommit() ? 'There is no commit to run yet.' : 'You have uncommitted changes.';
+      if (!confirm(`${why}\nRun executes an exact commit, so your tracked changes will be committed to "${S.branch}" first. Continue?`)) return;
       runId = await commit(!hasCommit() ? 'Initial commit' : 'Run from Studio');
       if (runId === null) return;
     }
@@ -360,7 +457,9 @@
     $('branchLabel').textContent = S.branch;
     $('commitLabel').textContent = hasCommit() ? `#${S.commitId}` : (S.commitId === 'wc' ? 'Working copy' : 'No commits');
     const st = $('studioCommitStatus');
-    st.innerHTML = c ? badge(c.status) : (S.commitId === 'wc' ? '<span class="badge">Not committed</span>' : '');
+    if (c) st.innerHTML = badge(c.status);
+    else if (S.commitId === 'wc' && !isUncommitted() && S.commits[0]) st.innerHTML = badge(S.commits[0].status);
+    else st.innerHTML = '';
     const names = Object.keys(adminProjectState.files || {});
     const folder = $('studioFolderName'); if (folder) folder.textContent = open ? `${S.owner}/${S.project}@${S.branch}` : '';
     const np = $('creatorProgName'); if (np && open) np.value = S.project;
@@ -373,23 +472,35 @@
     let version;
     if (c) version = `commit #${c.id} by ${esc(c.author)}, ${esc(stamp(c.submitted_at))}${c.message ? ` — “${esc(c.message)}”` : ''}`;
     else if (hasCommit()) version = `starts from #${S.commitId} (no commits on this branch yet)`;
-    else if (S.commitId === 'wc') version = `the working copy (not committed yet)`;
+    else if (S.commitId === 'wc') version = `local working copy`;
     else version = 'no commits yet';
     line.innerHTML = `<span class="ctx-path">${esc(S.owner)} / ${esc(S.project)}</span> <span class="ctx-sep">›</span> branch <strong>${esc(S.branch)}</strong> <span class="ctx-sep">›</span> ${version}<span class="ctx-hint"></span>`;
     const bs = $('studioBottomStatus'); if (bs) bs.textContent = open ? `${S.owner}/${S.project} • ${S.branch}` : 'No project open';
     updateDirtyUI();
   }
 
-  // Cheap refresh after every edit: badge, hint, per-file dots and the Commit button's emphasis.
+  // Cheap refresh after every edit: unsaved/uncommitted badges, hint, per-file dots/ignored tags and button emphasis.
   function updateDirtyUI() {
     const dirty = isDirty();
+    const uncommitted = isUncommitted();
     const d = $('studioDirtyBadge'); if (d) d.classList.toggle('hidden', !dirty);
+    const u = $('studioUncommittedBadge'); if (u) u.classList.toggle('hidden', !uncommitted);
     const line = $('studioContextLine'); const hint = line && line.querySelector('.ctx-hint');
-    if (hint) hint.textContent = dirty ? 'Uncommitted edits: Simulate uses the editor; Run commits them first (Ctrl+S to commit).' : 'Edit, Run and Simulate use this version.';
-    const changed = changedFiles();
-    C.markModified($('studioFileTabs'), changed);
-    C.markModified($('studioFilesList'), changed);
-    const btn = $('btnCommitStudio'); if (btn) btn.classList.toggle('btn-primary', dirty);
+    if (hint) {
+      if (dirty && uncommitted) hint.textContent = 'Unsaved edits (Ctrl+S to save locally) — changes are not committed yet.';
+      else if (!dirty && uncommitted) hint.textContent = 'Saved locally — changes are not committed yet. Use Commit… to record a commit.';
+      else if (dirty) hint.textContent = 'Unsaved edits (Ctrl+S to save locally).';
+      else hint.textContent = 'All changes saved and committed.';
+      hint.classList.toggle('is-uncommitted', uncommitted);
+    }
+    const marked = markedFiles();
+    const ignored = ignoredFiles();
+    C.markModified($('studioFileTabs'), marked);
+    C.markModified($('studioFilesList'), marked);
+    C.markIgnored($('studioFileTabs'), ignored);
+    C.markIgnored($('studioFilesList'), ignored);
+    const saveBtn = $('btnSaveStudio'); if (saveBtn) saveBtn.classList.toggle('btn-primary', dirty);
+    const commitBtn = $('btnCommitStudio'); if (commitBtn) commitBtn.classList.toggle('btn-primary', uncommitted && !dirty);
   }
   function markEdited() {
     if (!isOpen()) return;
@@ -425,10 +536,17 @@
 
   function renderCommits() {
     const dirty = isDirty();
-    const sub = (selected, text) => (selected && dirty ? 'Click to discard your uncommitted changes' : text);
+    const uncommitted = isUncommitted();
+    const sub = (selected, text) => (selected && dirty ? 'Click to discard your unsaved changes' : text);
     let html = '';
-    if (S.workingCopy && S.branch === 'main') {
-      html += `<button class="popover-item" role="option" aria-selected="${S.commitId === 'wc'}" data-commit="wc"><span class="pi-main"><strong>Working copy</strong><span class="cell-sub">${sub(S.commitId === 'wc', `What ${esc(S.owner)} currently has open (${S.workingCopy.files_count} file${S.workingCopy.files_count === 1 ? '' : 's'}), not committed`)}</span></span><span class="pi-side"><span class="badge">Not committed</span></span></button>`;
+    if (S.branchWorkingCopy || (S.workingCopy && S.branch === 'main')) {
+      const wcSub = S.branch === 'main' && S.workingCopy
+        ? `Saved locally (${S.workingCopy.files_count} file${S.workingCopy.files_count === 1 ? '' : 's'})`
+        : `Saved locally on ${esc(S.branch)}`;
+      const wcBadge = (S.commitId === 'wc' ? uncommitted : !S.commits[0])
+        ? '<span class="badge" data-status="pending">Uncommitted</span>'
+        : '<span class="badge">Local</span>';
+      html += `<button class="popover-item" role="option" aria-selected="${S.commitId === 'wc'}" data-commit="wc"><span class="pi-main"><strong>Working copy</strong><span class="cell-sub">${sub(S.commitId === 'wc', wcSub)}</span></span><span class="pi-side">${wcBadge}</span></button>`;
     }
     html += S.commits.map((c, i) => `<button class="popover-item" role="option" aria-selected="${c.id === S.commitId}" data-commit="${c.id}">
       <span class="pi-main"><strong>#${c.id}${i === 0 ? ' · latest' : ''}</strong> ${esc(c.message || 'No commit note')}
@@ -442,7 +560,8 @@
     const host = $('studioFilesList'); if (!host) return;
     const files = adminProjectState.files || {};
     const entry = adminProjectState.entry_point, active = adminProjectState.active_file;
-    const changed = changedFiles();
+    const marked = markedFiles();
+    const ignored = ignoredFiles();
     const tree = buildTree(Object.keys(files));
     const row = (n, depth) => {
       const pad = `padding-left:${8 + depth * 14}px`;
@@ -452,8 +571,9 @@
           (closed ? '' : n.children.map((c) => row(c, depth + 1)).join(''));
       }
       const isEntry = n.path === entry;
-      return `<div class="tree-row tree-file ${n.path === active ? 'is-active' : ''} ${changed.has(n.path) ? 'is-modified' : ''}" style="${pad}" data-file="${esc(n.path)}" title="${esc(n.path)}" aria-current="${n.path === active}">
-        <span class="tree-caret"></span><span class="tree-name">${esc(n.name)}</span><span class="file-dot" style="margin-left:6px" title="Uncommitted changes" aria-label="uncommitted changes"></span>${isEntry ? '<span class="badge" style="margin-left:6px" title="Runs when you Simulate or Run">entry</span>' : ''}
+      const isIgn = ignored.has(n.path);
+      return `<div class="tree-row tree-file ${n.path === active ? 'is-active' : ''} ${marked.has(n.path) ? 'is-modified' : ''} ${isIgn ? 'is-ignored' : ''}" style="${pad}" data-file="${esc(n.path)}" title="${esc(n.path)}" aria-current="${n.path === active}">
+        <span class="tree-caret"></span><span class="tree-name">${esc(n.name)}</span><span class="file-dot" style="margin-left:6px" title="Uncommitted or unsaved changes" aria-label="uncommitted or unsaved changes"></span><span class="file-ignored-tag" title="Ignored by .gitignore (saved locally, excluded from commits)">ignored</span>${isEntry ? '<span class="badge" style="margin-left:6px" title="Runs when you Simulate or Run">entry</span>' : ''}
         <span class="tree-actions">${!isEntry && n.path.endsWith('.py') ? `<button type="button" class="btn btn-sm btn-ghost" data-act="entry" data-path="${esc(n.path)}">Set entry</button>` : ''}
           <button type="button" class="btn btn-sm btn-ghost" data-act="rename" data-path="${esc(n.path)}">Rename</button>
           <button type="button" class="btn btn-sm btn-ghost btn-quiet-danger" data-act="delete" data-path="${esc(n.path)}">Delete</button></span></div>`;
@@ -517,8 +637,8 @@
 
   window.RepoTree = { buildTree };
   window.RepoUI = {
-    state: S, open, loadRepos, selectCommit, selectBranch, newProject, newBranch, openCommit, closeCommit, confirmCommit, commit,
+    state: S, open, loadRepos, selectCommit, selectBranch, newProject, newBranch, saveLocal, openCommit, closeCommit, confirmCommit, commit,
     runSelected, renameProject, deleteProject, renderHeader, renderTree, renderPicker, markEdited, refreshSoon, refreshCommits,
-    isDirty, isOpen, toggle, closeAll, capture, changedFiles, confirmDiscard, workingCopyChanged,
+    isDirty, isUncommitted, isOpen, toggle, closeAll, capture, changedFiles, ignoredFiles, markedFiles, confirmDiscard, workingCopyChanged,
   };
 })();

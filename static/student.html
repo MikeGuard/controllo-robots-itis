@@ -153,9 +153,10 @@
                         </div>
                     </div>
                     <span id="srStatus"></span>
-                    <span id="srDirty" class="badge hidden" data-status="pending">Unsaved changes</span>
+                    <span id="srDirty" class="badge hidden" data-status="pending">Unsaved locally</span>
+                    <span id="srUncommitted" class="badge hidden" data-status="pending">Uncommitted changes</span>
                     <div class="studio-bar-actions">
-                        <button class="btn btn-sm" onclick="StudentRepo.openCommit()" title="Record this version (commit)">Commit&hellip;</button>
+                        <button id="srCommitBtnAction" class="btn btn-sm" onclick="StudentRepo.openCommit()" title="Record this version (commit)">Commit&hellip;</button>
                     </div>
                     <div id="srCommitDialog" class="popover hidden" style="position:fixed;top:120px;left:50%;transform:translateX(-50%);width:440px;max-width:92vw;z-index:90">
                         <div class="popover-head" style="font-weight:600">Commit <span id="srCommitTarget"></span></div>
@@ -227,12 +228,15 @@
                         </div>
 
                         <!-- Sidebar Footer -->
-                        <div class="p-2 border-t border-slate-800/80 bg-slate-900/60 text-[11px] text-slate-400 flex items-center justify-between">
-                            <span id="sidebarFooterStats">1 file • Entry: main.py</span>
-                            <label title="Import file into project" class="cursor-pointer text-blue-400 hover:underline font-semibold">
-                                Import
-                                <input type="file" id="importFileInput" accept=".py,.json,.txt" class="hidden" onchange="handleFileImport(event)">
-                            </label>
+                        <div class="p-2 border-t border-slate-800/80 bg-slate-900/60 text-[11px] text-slate-400 flex items-center justify-between gap-2">
+                            <span id="sidebarFooterStats" class="truncate">1 file • Entry: main.py</span>
+                            <div class="flex items-center gap-2 flex-shrink-0">
+                                <button type="button" onclick="openOrCreateGitignore()" title="Create or open .gitignore" class="text-slate-400 hover:text-white font-mono">.gitignore</button>
+                                <label title="Import file into project" class="cursor-pointer text-blue-400 hover:underline font-semibold">
+                                    Import
+                                    <input type="file" id="importFileInput" accept=".py,.json,.txt,.csv,.md,.log,.yaml,.yml,.gitignore" class="hidden" onchange="handleFileImport(event)">
+                                </label>
+                            </div>
                         </div>
                     </div>
 
@@ -606,7 +610,7 @@ No output. Run a simulation or submit to see logs.
             </div>
             <div>
                 <label class="block text-xs font-semibold text-slate-300 mb-1.5">File Type</label>
-                <div class="grid grid-cols-4 gap-2 text-center text-xs">
+                <div class="grid grid-cols-5 gap-1.5 text-center text-xs">
                     <button type="button" onclick="setNewFileType('txt')" id="fileTypeBtn_txt" class="btn btn-sm btn-primary">
                         .txt
                     </button>
@@ -615,6 +619,9 @@ No output. Run a simulation or submit to see logs.
                     </button>
                     <button type="button" onclick="setNewFileType('json')" id="fileTypeBtn_json" class="btn btn-sm">
                         .json
+                    </button>
+                    <button type="button" onclick="setNewFileType('gitignore')" id="fileTypeBtn_gitignore" class="btn btn-sm font-mono">
+                        .gitignore
                     </button>
                     <button type="button" onclick="setNewFileType('custom')" id="fileTypeBtn_custom" class="btn btn-sm">
                         Other
@@ -660,6 +667,13 @@ No output. Run a simulation or submit to see logs.
                 </select>
                 <p class="text-[11px] text-slate-500 mt-1.5">Select the target robot for this project (configures starter template and 3D kinematics).</p>
             </div>
+            <label class="flex items-start space-x-2.5 cursor-pointer select-none pt-1">
+                <input id="newProjectIncludeGitignore" type="checkbox" class="mt-0.5 accent-blue-500">
+                <span class="text-xs text-slate-300">
+                    Include <code class="font-mono text-sky-300">.gitignore</code> file
+                    <span class="block text-[11px] text-slate-500">Keep matching local files (e.g. logs, temp data) saved on disk without including them in commits.</span>
+                </span>
+            </label>
             <div class="flex items-center justify-end space-x-2 pt-2">
                 <button id="btnCancelNewProject" onclick="closeNewProjectModal()" class="btn btn-sm">Cancel</button>
                 <button onclick="confirmCreateProject()" class="btn btn-sm btn-primary">
@@ -883,7 +897,7 @@ No output. Run a simulation or submit to see logs.
         // One sentence for confirmations: when does a change in the editor become permanent?
         function persistHint() {
             const s = StudentRepo.state;
-            if (StudentRepo.isOpen() && s.branch !== 'main') return `Nothing is recorded until you commit to "${s.branch}".`;
+            if (StudentRepo.isOpen() && s.branch !== 'main') return `Changes on "${s.branch}" can be saved locally (Save) or committed (Commit).`;
             if (StudentRepo.isOpen() && typeof s.commitId === 'number') return "Nothing changes on the server unless you restore this version.";
             return "Nothing is saved until you press Save.";
         }
@@ -899,11 +913,14 @@ No output. Run a simulation or submit to see logs.
             renderProjectExplorer();
         }
 
-        // Unsaved / uncommitted state, shown the same way everywhere: a dot on each changed file, the badge, the Save button.
+        // Unsaved / uncommitted state, shown the same way everywhere: a dot on each changed file, the badges, the Save button.
         function updateUnsavedIndicators() {
-            const changed = StudentRepo.changedFiles();
+            const changed = StudentRepo.markedFiles();
+            const ignored = StudentRepo.ignoredFiles();
             Common.markModified(document.getElementById("fileTabsList"), changed);
             Common.markModified(document.getElementById("sidebarFilesList"), changed);
+            Common.markIgnored(document.getElementById("fileTabsList"), ignored);
+            Common.markIgnored(document.getElementById("sidebarFilesList"), ignored);
             updateSaveButton();
         }
 
@@ -911,13 +928,13 @@ No output. Run a simulation or submit to see logs.
             const btn = document.getElementById("btnSave");
             if (!btn) return;
             const s = StudentRepo.state, dirty = StudentRepo.isDirty();
-            let label = "Save", title = "Save your working copy (Ctrl+S). Your instructor sees it live.";
-            if (StudentRepo.isOpen() && s.branch !== 'main') {
-                label = "Commit…"; title = `On branch "${s.branch}" saving means committing (Ctrl+S). Main is not changed.`;
-            } else if (StudentRepo.isOpen() && typeof s.commitId === 'number') {
+            let label = "Save", title = "Save changes locally without committing (Ctrl+S).";
+            if (StudentRepo.isOpen() && s.branch === 'main' && typeof s.commitId === 'number') {
                 label = "Restore this version"; title = `Copy commit #${s.commitId} into your working copy (Ctrl+S)`;
+            } else if (StudentRepo.isOpen() && s.branch !== 'main') {
+                title = `Save changes locally on branch "${s.branch}" without committing (Ctrl+S).`;
             } else if (!dirty) {
-                title = "Everything is saved.";
+                title = "Everything is saved locally.";
             }
             btn.textContent = label;
             btn.title = title;
@@ -1946,6 +1963,36 @@ print("Routine completed successfully!")
             return result;
         }
 
+        function syncBranchWorkingCopyToServer(branch) {
+            if (!currentAuthToken) return Promise.reject(new Error("you are not signed in"));
+            if (!projectState.current_project || !currentStudentUser) return Promise.reject(new Error("no project is open"));
+            fileBuffer.capture();
+            const owner = currentStudentUser.username;
+            const name = projectState.current_project;
+            const sent = Common.fileSet(projectState.files, projectState.entry_point);
+            const body = JSON.stringify({
+                files: sent.files,
+                entry_point: sent.entry,
+                robot_model: projectState.robot_model || currentRobotModel
+            });
+            const run = async () => {
+                const res = await fetch(`/api/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}/working-copy?branch=${encodeURIComponent(branch)}`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentAuthToken}` },
+                    body
+                });
+                if (!res.ok) {
+                    let detail = `HTTP ${res.status}`;
+                    try { detail = (await res.json()).detail || detail; } catch (_) {}
+                    throw new Error(detail);
+                }
+                return { project: name, branch, ...sent };
+            };
+            const result = _syncChain.then(run, run);
+            _syncChain = result.catch(() => {});
+            return result;
+        }
+
         function switchProjectsModalTab(tab) {
             const btnNiryo = document.getElementById("tabBtnNiryoProjects");
             const btnUR = document.getElementById("tabBtnURProjects");
@@ -2166,24 +2213,24 @@ print("Routine completed successfully!")
 
         async function saveCodeLocally() {
             fileBuffer.capture();
-            if (StudentRepo.isOpen() && StudentRepo.state.branch !== 'main') {
-                StudentRepo.openCommit();        // on a branch, saving means committing; the working copy is untouched
-                return;
-            }
+            const onBranch = StudentRepo.isOpen() && StudentRepo.state.branch !== 'main';
             const restoring = StudentRepo.isOpen() && typeof StudentRepo.state.commitId === 'number';
-            if (restoring && !confirm(`Restore commit #${StudentRepo.state.commitId} into your working copy?\n\nThe saved working copy of "${projectState.current_project}" is replaced by the ${Object.keys(projectState.files).length} file(s) now in the editor.`)) return;
+            if (restoring && !confirm(`Restore commit #${StudentRepo.state.commitId} into your working copy${onBranch ? ` on "${StudentRepo.state.branch}"` : ''}?\n\nThe saved working copy of "${projectState.current_project}" is replaced by the ${Object.keys(projectState.files).length} file(s) now in the editor.`)) return;
 
             const btn = document.getElementById("btnSave");
             if (btn) btn.disabled = true;
             showSaveStatus("Saving…", true);
             try {
-                const sent = await syncActiveProjectToServer();
-                localStorage.setItem(STORAGE_PROG_KEY, sent.project);
-                if (sent.project === projectState.current_project) {
+                const sent = onBranch
+                    ? await syncBranchWorkingCopyToServer(StudentRepo.state.branch)
+                    : await syncActiveProjectToServer();
+                if (!onBranch) localStorage.setItem(STORAGE_PROG_KEY, sent.project);
+                if (sent.project === projectState.current_project && (!onBranch || sent.branch === StudentRepo.state.branch)) {
                     StudentRepo.markSaved(sent);   // exactly what was written is "saved"; edits typed meanwhile stay unsaved
-                    saveProjectToStorage();
+                    if (!onBranch) saveProjectToStorage();
                 }
-                showSaveStatus(`Saved ${Object.keys(sent.files).length} file(s)`, true);
+                const count = Object.keys(sent.files).length;
+                showSaveStatus(StudentRepo.isUncommitted() ? `Saved ${count} file(s) locally (not committed yet)` : `Saved ${count} file(s)`, true);
             } catch (e) {
                 console.warn("Server save failed:", e);
                 showSaveStatus(`Not saved: ${e.message}`, false);
@@ -2221,7 +2268,8 @@ print("Routine completed successfully!")
             if (!tabsContainer || !projectState.files) return;
 
             const fileNames = Object.keys(projectState.files);
-            const changed = StudentRepo.changedFiles();
+            const changed = StudentRepo.markedFiles();
+            const ignored = StudentRepo.ignoredFiles();
             const esc = Common.esc;
             tabsContainer.innerHTML = fileNames.map(f => {
                 const isActive = (f === projectState.active_file);
@@ -2241,9 +2289,10 @@ print("Routine completed successfully!")
 
                 return `
                     <div data-file="${esc(f)}" data-act="open" role="tab" aria-selected="${isActive}" title="${esc(f)}"
-                        class="px-2.5 py-1 rounded-t text-xs font-mono transition flex items-center space-x-1.5 cursor-pointer border-r border-slate-800/60 flex-shrink-0 ${activeClass} ${changed.has(f) ? 'is-modified' : ''}">
+                        class="px-2.5 py-1 rounded-t text-xs font-mono transition flex items-center space-x-1.5 cursor-pointer border-r border-slate-800/60 flex-shrink-0 ${activeClass} ${changed.has(f) ? 'is-modified' : ''} ${ignored.has(f) ? 'is-ignored' : ''}">
                         <span>${esc(f)}</span>
-                        <span class="file-dot" title="Unsaved changes" aria-label="unsaved changes"></span>
+                        <span class="file-dot" title="Uncommitted or unsaved changes" aria-label="uncommitted or unsaved changes"></span>
+                        <span class="file-ignored-tag" title="Ignored by .gitignore (saved locally, excluded from commits)">ignored</span>
                         ${entryBadge}
                         ${closeBtn}
                     </div>
@@ -2268,7 +2317,8 @@ print("Routine completed successfully!")
             if (folderEl) folderEl.innerText = `${projectState.folderName || 'robot_project'}/`;
 
             if (!listEl) return;
-            const changed = StudentRepo.changedFiles();
+            const changed = StudentRepo.markedFiles();
+            const ignored = StudentRepo.ignoredFiles();
             const esc = Common.esc;
             listEl.innerHTML = fileNames.map(f => {
                 const isActive = (f === projectState.active_file);
@@ -2281,10 +2331,11 @@ print("Routine completed successfully!")
 
                 return `
                     <div data-file="${esc(f)}" data-act="open" title="${esc(f)}" aria-current="${isActive}"
-                        class="group px-2.5 py-1.5 rounded text-xs font-mono flex items-center justify-between cursor-pointer transition ${activeClass} ${changed.has(f) ? 'is-modified' : ''}">
+                        class="group px-2.5 py-1.5 rounded text-xs font-mono flex items-center justify-between cursor-pointer transition ${activeClass} ${changed.has(f) ? 'is-modified' : ''} ${ignored.has(f) ? 'is-ignored' : ''}">
                         <div class="flex items-center space-x-1.5 truncate">
                             <span class="truncate">${esc(f)}</span>
-                            <span class="file-dot" title="Unsaved changes" aria-label="unsaved changes"></span>
+                            <span class="file-dot" title="Uncommitted or unsaved changes" aria-label="uncommitted or unsaved changes"></span>
+                            <span class="file-ignored-tag" title="Ignored by .gitignore (saved locally, excluded from commits)">ignored</span>
                             ${isEntry ? '<span class="text-[11px] px-1 py-0.5 bg-amber-500/20 text-amber-300 rounded font-semibold" title="Runs when you Simulate or Submit">main</span>' : ''}
                         </div>
                         <div class="hidden group-hover:flex group-focus-within:flex items-center space-x-1 flex-shrink-0 pl-2">
@@ -2316,7 +2367,7 @@ print("Routine completed successfully!")
 
         function setNewFileType(type) {
             selectedNewFileType = type;
-            ['txt', 'py', 'json', 'custom'].forEach(t => {
+            ['txt', 'py', 'json', 'gitignore', 'custom'].forEach(t => {
                 const btn = document.getElementById(`fileTypeBtn_${t}`);
                 if (btn) {
                     if (t === type) {
@@ -2329,18 +2380,42 @@ print("Routine completed successfully!")
             const input = document.getElementById("newFileNameInput");
             const hint = document.getElementById("newFileHint");
             if (type === 'txt') {
+                if (input && input.value === '.gitignore') input.value = "";
                 if (input) input.placeholder = "e.g., notes.txt, readings.txt";
                 if (hint) hint.innerHTML = 'Creating a text file (<code class="text-amber-300">.txt</code>). Python code can write to it with <code class="text-sky-300">open("filename.txt", "w")</code>.';
             } else if (type === 'py') {
+                if (input && input.value === '.gitignore') input.value = "";
                 if (input) input.placeholder = "e.g., helpers.py, coordinates.py";
                 if (hint) hint.innerHTML = 'Creating a Python script (<code class="text-sky-300">.py</code>). You can import functions into <code class="text-amber-300">main.py</code>.';
             } else if (type === 'json') {
+                if (input && input.value === '.gitignore') input.value = "";
                 if (input) input.placeholder = "e.g., config.json, points.json";
                 if (hint) hint.innerHTML = 'Creating a JSON data file (<code class="text-emerald-300">.json</code>). Can be parsed with <code class="text-sky-300">json.load()</code>.';
+            } else if (type === 'gitignore') {
+                if (input) { input.placeholder = ".gitignore"; input.value = ".gitignore"; }
+                if (hint) hint.innerHTML = 'Creating <code class="text-sky-300">.gitignore</code>. Matching files stay saved locally on disk and are excluded from commits.';
             } else {
+                if (input && input.value === '.gitignore') input.value = "";
                 if (input) input.placeholder = "e.g., trajectory.csv, readme.md";
                 if (hint) hint.innerHTML = 'Creating a custom file. Specify any filename with its extension.';
             }
+        }
+
+        function openOrCreateGitignore() {
+            if (!projectState || !projectState.files) return;
+            if (".gitignore" in projectState.files) {
+                switchToFile(".gitignore");
+                return;
+            }
+            fileBuffer.capture();
+            projectState.files[".gitignore"] = Common.DEFAULT_GITIGNORE;
+            fileBuffer.load(".gitignore");
+            saveProjectToStorage();
+            renderEditorTabs();
+            renderProjectExplorer();
+            StudentRepo.markEdited();
+            appendStudentLog('\n[PROJECT] Created ".gitignore" (not saved yet).\n');
+            setTimeout(() => { if (editor) { editor.layout(); editor.focus(); } }, 30);
         }
 
         function openNewFileModal(defaultType = 'txt') {
@@ -2367,7 +2442,7 @@ print("Routine completed successfully!")
                 notify("Please enter a file name.");
                 return;
             }
-            const defaultExt = { txt: ".txt", json: ".json", py: ".py" }[selectedNewFileType] || "";
+            const defaultExt = { txt: ".txt", json: ".json", py: ".py", gitignore: "" }[selectedNewFileType] || "";
             const checked = Common.cleanFileName(input.value, { defaultExt });
             if (checked.error) {
                 notify(checked.error);
@@ -2380,7 +2455,9 @@ print("Routine completed successfully!")
             }
 
             let initialContent = "";
-            if (cleanName.endsWith('.py')) {
+            if (cleanName === ".gitignore" || cleanName.endsWith("/.gitignore")) {
+                initialContent = Common.DEFAULT_GITIGNORE;
+            } else if (cleanName.endsWith('.py')) {
                 initialContent = `# ${cleanName}\n# Created for project: ${projectState.current_project}\n\n`;
             } else if (cleanName.endsWith('.json')) {
                 initialContent = "{\n  \n}\n";
@@ -2407,6 +2484,7 @@ print("Routine completed successfully!")
             const modal = document.getElementById("newProjectModal");
             const input = document.getElementById("newProjectNameInput");
             const robotSel = document.getElementById("newProjectRobotSelect");
+            const giBox = document.getElementById("newProjectIncludeGitignore");
             const title = document.getElementById("newProjectModalTitle");
             const subtitle = document.getElementById("newProjectModalSubtitle");
             const cancelBtn = document.getElementById("btnCancelNewProject");
@@ -2415,6 +2493,7 @@ print("Routine completed successfully!")
                 if (robotSel) {
                     robotSel.value = defaultModel || currentModalTabModel || currentRobotModel || 'niryo';
                 }
+                if (giBox) giBox.checked = false;
                 if (isInitial) {
                     if (title) title.innerText = "Create Your First Project";
                     if (subtitle) subtitle.innerText = "No project found. Choose a name and target robot to get started:";
@@ -2444,7 +2523,9 @@ print("Routine completed successfully!")
         async function confirmCreateProject() {
             const input = document.getElementById("newProjectNameInput");
             const robotSel = document.getElementById("newProjectRobotSelect");
+            const giBox = document.getElementById("newProjectIncludeGitignore");
             const selectedModel = robotSel ? robotSel.value : (currentRobotModel || 'ur');
+            const includeGitignore = Boolean(giBox && giBox.checked);
             let rawName = input ? input.value.trim() : "";
             if (!rawName) rawName = "my_robot_project";
             const clean = rawName.replace(/[^a-zA-Z0-9_-]/g, "_");
@@ -2458,7 +2539,7 @@ print("Routine completed successfully!")
                         'Content-Type': 'application/json',
                         'Authorization': `Bearer ${currentAuthToken}`
                     },
-                    body: JSON.stringify({ name: clean, template: selectedModel, robot_model: selectedModel })
+                    body: JSON.stringify({ name: clean, template: selectedModel, robot_model: selectedModel, include_gitignore: includeGitignore })
                 });
                 const data = await res.json();
                 if (!res.ok) {
@@ -2536,7 +2617,8 @@ print("Routine completed successfully!")
             if (!input) return;
 
             const oldName = renameTargetFile;
-            const oldExt = oldName.includes(".") ? oldName.slice(oldName.lastIndexOf(".")) : "";
+            const dotIdx = oldName.lastIndexOf(".");
+            const oldExt = dotIdx > 0 ? oldName.slice(dotIdx) : "";
             const checked = Common.cleanFileName(input.value, { defaultExt: oldExt });
             if (checked.error) {
                 notify(checked.error);
