@@ -100,3 +100,21 @@ def test_one_validator_for_every_entry_point(client, admin):
     assert r.status_code == 422                     # the entry code is checked even when files are sent
     assert workspace.resolve_entry_point({"a.txt": "", "b.py": ""}) == "b.py"
     assert workspace.detect_robot_model("from pyniryo import NiryoRobot") == "niryo"
+
+
+def test_create_project_with_gitignore_and_submit_filters_ignored(client, student):
+    r = client.post("/api/workspace/projects", headers=student, json={"name": "gi_lab", "include_gitignore": True})
+    assert r.status_code == 200, r.text
+    loaded = client.get("/api/workspace/projects/gi_lab", headers=student).json()
+    assert ".gitignore" in loaded["files"]
+
+    sub = client.post("/api/submit", json={
+        "student_name": "newbie", "program_name": "gi_lab", "project_name": "gi_lab",
+        "code": MAIN, "files": {**loaded["files"], "main.py": MAIN, "trace.log": "ignored", "notes.csv": "1,2"},
+        "entry_point": "main.py", "commit_message": "with gitignore", "robot_model": "ur",
+    })
+    assert sub.status_code == 200, sub.text
+    sid = sub.json()["submission_id"]
+    commit_files = client.get(f"/api/repos/newbie/gi_lab/commits/{sid}", headers=student).json()["files"]
+    assert ".gitignore" in commit_files and "main.py" in commit_files
+    assert "trace.log" not in commit_files and "notes.csv" not in commit_files

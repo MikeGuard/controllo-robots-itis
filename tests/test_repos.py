@@ -186,3 +186,61 @@ def test_student_branches_and_commits_stay_out_of_queue_history(client, admin, s
     ids = [p["id"] for p in (mine if isinstance(mine, list) else mine.get("projects", []))]
     assert base in ids and c["commit_id"] not in ids          # branch commits are not "submissions" to the instructor
     assert client.get(f"/api/repos/dora/mine/commits/{c['commit_id']}", headers=admin).json()["author"] == "dora"
+
+
+def test_gitignore_filters_commits_and_keeps_local_working_copy(client, admin):
+    files = {
+        ".gitignore": "*.log\n!keep.log\ntemp/\n/local.txt\n",
+        "main.py": "print('ok')\n",
+        "debug.log": "trace",
+        "keep.log": "kept",
+        "temp/scratch.py": "import os\nos.system('bad')\n",   # ignored: must not trigger safety check on commit
+        "local.txt": "local only",
+        "sub/local.txt": "tracked",
+    }
+    r = client.post("/api/repos", headers=admin, json={"project": "gi_proj", "files": files})
+    assert r.status_code == 200, r.text
+    cid = r.json()["commit_id"]
+    committed = client.get(f"/api/repos/mike/gi_proj/commits/{cid}", headers=admin).json()["files"]
+    assert set(committed) == {".gitignore", "main.py", "keep.log", "sub/local.txt"}
+
+    # Save locally with ignored files, then commit again
+    save_res = client.put("/api/repos/mike/gi_proj/working-copy", headers=admin, json={"files": files, "entry_point": "main.py"})
+    assert save_res.status_code == 200, save_res.text
+    assert set(save_res.json()["ignored_files"]) == {"debug.log", "local.txt", "temp/scratch.py"}
+    assert client.get("/api/repos/mike/gi_proj/commits", headers=admin).json()["commits"][0]["id"] == cid
+
+    c2 = client.post("/api/repos/mike/gi_proj/commits", headers=admin, json={
+        "files": {**files, "main.py": "print('v2')\n"}, "message": "v2"}).json()
+    assert set(c2["ignored_files"]) == {"debug.log", "local.txt", "temp/scratch.py"}
+    wc = client.get("/api/repos/mike/gi_proj/working-copy", headers=admin).json()["files"]
+    assert "debug.log" in wc and "temp/scratch.py" in wc and wc["main.py"] == "print('v2')\n"
+
+    # Commit where all files are ignored is rejected
+    only_ignored = client.post("/api/repos/mike/gi_proj/commits", headers=admin, json={
+        "files": {"debug.log": "x"}, "message": "empty"})
+    assert only_ignored.status_code == 400
+
+
+def test_local_working_copy_save_on_main_and_branch_without_committing(client, admin, student):
+    base = _student_submit(client, {"main.py": "print(1)\n"}, project="lab", student="dora", msg="v1")
+    client.post("/api/repos/dora/lab/branches", headers=student, json={"name": "exp", "from_commit_id": base})
+
+    # Save locally on feature branch without creating a commit
+    r = client.put("/api/repos/dora/lab/working-copy?branch=exp", headers=student, json={
+        "files": {"main.py": "print('saved on branch')\n", ".gitignore": "*.log\n", "notes.log": "tmp"},
+        "entry_point": "main.py",
+    })
+    assert r.status_code == 200, r.text
+    assert client.get("/api/repos/dora/lab/commits?branch=exp", headers=student).json()["commits"] == []
+    assert client.get("/api/repos/dora/lab/working-copy?branch=exp", headers=student).json()["files"]["main.py"] == "print('saved on branch')\n"
+    detail = client.get("/api/repos/dora/lab", headers=student).json()
+    exp_br = next(b for b in detail["branches"] if b["name"] == "exp")
+    assert exp_br["has_working_copy"] is True
+
+    # Main working copy is unaffected by branch save
+    assert not workspace.project_exists("dora", "lab") or workspace.load_project("dora", "lab")["files"]["main.py"] == "print(1)\n"
+
+    # Deleting the branch cleans up its working copy
+    assert client.delete("/api/repos/dora/lab/branches/exp", headers=student).status_code == 200
+    assert not workspace.working_copy_exists("dora", "lab", "exp")

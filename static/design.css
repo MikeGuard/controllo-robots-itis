@@ -247,3 +247,8 @@ body {
 .file-dot { display: none; width: 7px; height: 7px; border-radius: 9999px; flex: none; background: var(--st-pending-fg); }
 .is-modified .file-dot { display: inline-block; }
 .is-modified .tree-name { font-style: italic; }
+.is-ignored { opacity: 0.62; }
+.is-ignored .tree-name { font-style: normal; }
+.file-ignored-tag { display: none; font-size: 10px; font-family: ui-sans-serif, system-ui, sans-serif; color: var(--text-faint); border: 1px solid var(--border); border-radius: 4px; padding: 0 4px; margin-left: 6px; flex: none; }
+.is-ignored .file-ignored-tag { display: inline-block; }
+.studio-context .ctx-hint.is-uncommitted { color: var(--st-pending-fg); font-weight: 500; }

@@ -12,7 +12,8 @@ import os
 import re
 import shutil
 import datetime
-from typing import Dict, List, Optional
+import urllib.parse
+from typing import Dict, List, Optional, Tuple
 
 import config
 
@@ -22,6 +23,14 @@ WORKSPACES_DIR = os.environ.get("UR_WORKSPACES_DIR") or getattr(
 
 META_NAME = ".meta.json"
 ALLOWED_EXTENSIONS = {".py", ".txt", ".json", ".csv", ".md", ".log", ".yaml", ".yml"}
+ALLOWED_DOTFILES = {".gitignore"}
+DEFAULT_GITIGNORE = (
+    "# Files and folders ignored when committing (still saved locally)\n"
+    "*.log\n"
+    "*.tmp\n"
+    "*.csv\n"
+    "__pycache__/\n"
+)
 MAX_FILE_BYTES = 256 * 1024
 MAX_FILES_PER_PROJECT = 60
 MAX_PROJECTS_PER_USER = 50
@@ -51,21 +60,24 @@ MAX_PATH_DEPTH = 5
 def clean_filename(name: str) -> str:
     """
     Validates a project file path. Nested folders are allowed ("lib/util.py"); absolute paths, '..'
-    segments, hidden names and disallowed extensions are not. Returns the normalised relative path.
+    segments, hidden names (except ALLOWED_DOTFILES such as .gitignore) and disallowed extensions are not.
+    Returns the normalised relative path.
     """
     raw = (name or "").strip().replace("\\", "/")
     segs = [x for x in raw.split("/") if x not in ("", ".")]
     if not segs or len(segs) > MAX_PATH_DEPTH or raw.startswith("/") or ".." in segs:
         raise WorkspaceError(f"Invalid file name '{name}'.")
     cleaned = []
-    for seg in segs:
+    for i, seg in enumerate(segs):
         seg = _NAME_RE.sub("_", seg).strip()
-        if not seg or seg.startswith(".") or len(seg) > 64:
+        is_allowed_dotfile = (i == len(segs) - 1) and (seg in ALLOWED_DOTFILES)
+        if not seg or (seg.startswith(".") and not is_allowed_dotfile) or len(seg) > 64:
             raise WorkspaceError(f"Invalid file name '{name}'.")
         cleaned.append(seg)
-    ext = os.path.splitext(cleaned[-1])[1].lower()
-    if ext not in ALLOWED_EXTENSIONS:
-        raise WorkspaceError(f"File type '{ext or 'none'}' not allowed. Use: {', '.join(sorted(ALLOWED_EXTENSIONS))}")
+    if cleaned[-1] not in ALLOWED_DOTFILES:
+        ext = os.path.splitext(cleaned[-1])[1].lower()
+        if ext not in ALLOWED_EXTENSIONS:
+            raise WorkspaceError(f"File type '{ext or 'none'}' not allowed. Use: {', '.join(sorted(ALLOWED_EXTENSIONS))}")
     return "/".join(cleaned)
 
 
@@ -160,14 +172,135 @@ def _write_atomic(target: str, content: str) -> None:
 
 def _iter_project_files(pdir: str):
     """Yields (relative posix path, absolute path) for every visible file, nested folders included.
-    Leftover '*.tmp' files from an interrupted save are not project files (and their extension is not allowed)."""
+    Leftover '*.tmp' files from an interrupted save are not project files; allowed dotfiles (.gitignore) are kept."""
     for root, dirs, names in os.walk(pdir):
         dirs[:] = sorted(d for d in dirs if not d.startswith("."))
         for n in sorted(names):
-            if n.startswith(".") or n.endswith(".tmp"):
+            if n.endswith(".tmp") or (n.startswith(".") and n not in ALLOWED_DOTFILES):
                 continue
             ap = os.path.join(root, n)
             yield os.path.relpath(ap, pdir).replace(os.sep, "/"), ap
+
+
+def _glob_to_regex(pat: str) -> re.Pattern:
+    """Converts a .gitignore glob pattern into a compiled anchored regex."""
+    out = ["^"]
+    i = 0
+    n = len(pat)
+    while i < n:
+        if pat[i:i + 3] == "**/":
+            out.append("(?:.*/)?")
+            i += 3
+        elif pat[i:i + 3] == "/**":
+            out.append("(?:/.*)?")
+            i += 3
+        elif pat[i:i + 2] == "**":
+            out.append(".*")
+            i += 2
+        elif pat[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pat[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pat[i]))
+            i += 1
+    out.append("$")
+    return re.compile("".join(out))
+
+
+def parse_gitignore_rules(files: Dict[str, str]) -> List[Dict]:
+    """Parses all .gitignore files in `files` (shallowest directory first)."""
+    rules: List[Dict] = []
+    gi_paths = sorted(
+        (p for p in (files or {}) if p == ".gitignore" or p.endswith("/.gitignore")),
+        key=lambda p: (p.count("/"), p),
+    )
+    for gi_path in gi_paths:
+        base_dir = gi_path.rsplit("/", 1)[0] if "/" in gi_path else ""
+        content = files.get(gi_path) or ""
+        for raw_line in content.splitlines():
+            line = raw_line.strip()
+            if not line or line.startswith("#"):
+                continue
+            negated = False
+            if line.startswith("!"):
+                negated = True
+                line = line[1:].strip()
+            if not line:
+                continue
+            dir_only = line.endswith("/")
+            if dir_only:
+                line = line.rstrip("/")
+            if not line:
+                continue
+            anchored = line.startswith("/") or ("/" in line)
+            if line.startswith("/"):
+                line = line.lstrip("/")
+            if not line:
+                continue
+            rules.append({
+                "base_dir": base_dir,
+                "negated": negated,
+                "dir_only": dir_only,
+                "anchored": anchored,
+                "regex": _glob_to_regex(line),
+            })
+    return rules
+
+
+def is_ignored(path: str, files: Dict[str, str], rules: Optional[List[Dict]] = None) -> bool:
+    """Returns True if `path` is ignored by .gitignore rules in `files`."""
+    if rules is None:
+        rules = parse_gitignore_rules(files)
+    if not rules:
+        return False
+    rel = (path or "").replace("\\", "/").lstrip("/")
+    if not rel:
+        return False
+    ignored = False
+    for rule in rules:
+        base_dir = rule["base_dir"]
+        if base_dir:
+            if not rel.startswith(base_dir + "/"):
+                continue
+            sub = rel[len(base_dir) + 1:]
+        else:
+            sub = rel
+        if not sub:
+            continue
+        parts = sub.split("/")
+        dir_parts = parts[:-1]
+        dir_prefixes = ["/".join(parts[:i + 1]) for i in range(len(dir_parts))]
+        basename = parts[-1]
+        rx = rule["regex"]
+        if rule["dir_only"]:
+            matched = any(rx.match(p) for p in (dir_prefixes if rule["anchored"] else dir_parts))
+        elif rule["anchored"]:
+            matched = bool(rx.match(sub)) or any(rx.match(p) for p in dir_prefixes)
+        else:
+            matched = bool(rx.match(basename)) or any(rx.match(seg) for seg in dir_parts)
+        if matched:
+            ignored = not rule["negated"]
+    return ignored
+
+
+def filter_ignored_files(files: Dict[str, str]) -> Tuple[Dict[str, str], List[str]]:
+    """Splits `files` into (tracked_dict, sorted_ignored_list) according to .gitignore rules."""
+    if not files:
+        return {}, []
+    rules = parse_gitignore_rules(files)
+    if not rules:
+        return dict(files), []
+    tracked: Dict[str, str] = {}
+    ignored: List[str] = []
+    for k, v in files.items():
+        if is_ignored(k, files, rules=rules):
+            ignored.append(k)
+        else:
+            tracked[k] = v
+    return tracked, sorted(ignored)
 
 
 def _list_files(pdir: str) -> Dict[str, str]:
@@ -220,47 +353,60 @@ def project_exists(username: str, project: str) -> bool:
 
 def create_project(username: str, project: str, files: Optional[Dict[str, str]] = None,
                    entry_point: str = "main.py", robot_model: Optional[str] = None,
-                   template: Optional[str] = None) -> Dict:
+                   template: Optional[str] = None, include_gitignore: bool = False) -> Dict:
     pname = clean_project_name(project)
     if os.path.isdir(_project_dir(username, pname)):
         raise WorkspaceError(f"A project named '{pname}' already exists.")
     if len(list_projects(username)) >= MAX_PROJECTS_PER_USER:
         raise WorkspaceError(f"Project limit reached ({MAX_PROJECTS_PER_USER}).")
-    files = clean_files(files) if files else {"main.py": starter_main_py(robot_model or template)}
+    raw_files = dict(files) if files else {"main.py": starter_main_py(robot_model or template)}
+    if include_gitignore and ".gitignore" not in raw_files:
+        raw_files[".gitignore"] = DEFAULT_GITIGNORE
+    cleaned = clean_files(raw_files)
     os.makedirs(_project_dir(username, pname), exist_ok=False)      # only once the files are known to be valid
-    return save_project(username, pname, files, entry_point, robot_model or template)
+    return save_project(username, pname, cleaned, entry_point, robot_model or template)
+
+
+def _save_to_dir(target_dir: str, files: Dict[str, str], entry_point: Optional[str] = None,
+                 robot_model: Optional[str] = None, fallback_model: str = "ur") -> Dict:
+    """Atomically writes `files` into `target_dir`, removes stale files, and updates `.meta.json`."""
+    cleaned = clean_files(files)            # validate everything before touching the disk
+    os.makedirs(target_dir, exist_ok=True)
+
+    # Write first (atomically, via hidden temp file + rename), delete stale files last, so a failure
+    # part-way through can never leave a project with fewer files than it started with.
+    for cname, content in cleaned.items():
+        _write_atomic(os.path.join(target_dir, *cname.split("/")), content)
+    for rel, path in list(_iter_project_files(target_dir)):
+        if rel not in cleaned:
+            os.remove(path)
+    for root, dirs, names in os.walk(target_dir, topdown=False):
+        rel_root = os.path.relpath(root, target_dir)
+        if rel_root == ".branches" or rel_root.startswith(".branches" + os.sep):
+            continue
+        for n in names:                                          # leftovers of an interrupted older save
+            if n.endswith(".tmp"):
+                os.remove(os.path.join(root, n))
+        if root != target_dir and not os.listdir(root):          # prune folders left empty
+            os.rmdir(root)
+
+    meta = _read_meta(target_dir)
+    ep = resolve_entry_point(cleaned, entry_point or meta.get("entry_point"))
+    if robot_model in ("ur", "niryo"):
+        meta["robot_model"] = robot_model
+    elif "robot_model" not in meta or not meta["robot_model"]:
+        meta["robot_model"] = fallback_model if fallback_model in ("ur", "niryo") else "ur"
+    meta["entry_point"] = ep
+    _write_meta(target_dir, meta)
+    return {"files": cleaned, "entry_point": ep, "robot_model": meta.get("robot_model")}
 
 
 def save_project(username: str, project: str, files: Dict[str, str],
                  entry_point: Optional[str] = None, robot_model: Optional[str] = None) -> Dict:
     """Replaces the project's files with `files` (files missing from the dict are deleted)."""
     pdir = _project_dir(username, project)
-    cleaned = clean_files(files)            # validate everything before touching the disk
-    os.makedirs(pdir, exist_ok=True)
-
-    # Write first (atomically, via hidden temp file + rename), delete stale files last, so a failure
-    # part-way through can never leave a project with fewer files than it started with.
-    for cname, content in cleaned.items():
-        _write_atomic(os.path.join(pdir, *cname.split("/")), content)
-    for rel, path in list(_iter_project_files(pdir)):
-        if rel not in cleaned:
-            os.remove(path)
-    for root, dirs, names in os.walk(pdir, topdown=False):
-        for n in names:                                          # leftovers of an interrupted older save
-            if n.endswith(".tmp"):
-                os.remove(os.path.join(root, n))
-        if root != pdir and not os.listdir(root):                # prune folders left empty
-            os.rmdir(root)
-
-    meta = _read_meta(pdir)
-    ep = resolve_entry_point(cleaned, entry_point or meta.get("entry_point"))
-    if robot_model in ("ur", "niryo"):
-        meta["robot_model"] = robot_model
-    elif "robot_model" not in meta or not meta["robot_model"]:
-        meta["robot_model"] = "ur"
-    meta["entry_point"] = ep
-    _write_meta(pdir, meta)
-    return {"name": os.path.basename(pdir), "files": cleaned, "entry_point": ep, "robot_model": meta.get("robot_model")}
+    saved = _save_to_dir(pdir, files, entry_point=entry_point, robot_model=robot_model)
+    return {"name": os.path.basename(pdir), **saved}
 
 
 def load_project(username: str, project: str) -> Dict:
@@ -275,6 +421,75 @@ def load_project(username: str, project: str) -> Dict:
         save_project(username, project, files, "main.py", robot_model)
     ep = resolve_entry_point(files, meta.get("entry_point"))
     return {"name": os.path.basename(pdir), "files": files, "entry_point": ep, "robot_model": robot_model, "owner": username}
+
+
+def _encode_branch_dir(branch: str) -> str:
+    clean = (branch or "").strip().lower()
+    if not clean or clean in (".", ".."):
+        raise WorkspaceError(f"Invalid branch name '{branch}'.")
+    return urllib.parse.quote(clean, safe="")
+
+
+def _branch_wc_dir(username: str, project: str, branch: str) -> str:
+    pdir = _project_dir(username, project)
+    if not branch or branch.strip().lower() == "main":
+        return pdir
+    return os.path.join(pdir, ".branches", _encode_branch_dir(branch))
+
+
+def working_copy_exists(username: str, project: str, branch: str = "main") -> bool:
+    if not branch or branch.strip().lower() == "main":
+        return project_exists(username, project)
+    return os.path.isdir(_branch_wc_dir(username, project, branch))
+
+
+def load_working_copy(username: str, project: str, branch: str = "main") -> Dict:
+    if not branch or branch.strip().lower() == "main":
+        return load_project(username, project)
+    bdir = _branch_wc_dir(username, project, branch)
+    if not os.path.isdir(bdir):
+        raise WorkspaceError("Working copy not found.")
+    meta = _read_meta(bdir)
+    main_meta = _read_meta(_project_dir(username, project))
+    files = _list_files(bdir)
+    robot_model = meta.get("robot_model") or main_meta.get("robot_model") or "ur"
+    ep = resolve_entry_point(files, meta.get("entry_point") or main_meta.get("entry_point"))
+    return {
+        "name": clean_project_name(project),
+        "branch": branch,
+        "files": files,
+        "entry_point": ep,
+        "robot_model": robot_model,
+        "owner": username,
+    }
+
+
+def save_working_copy(username: str, project: str, files: Dict[str, str],
+                      entry_point: Optional[str] = None, robot_model: Optional[str] = None,
+                      branch: str = "main") -> Dict:
+    if not branch or branch.strip().lower() == "main":
+        saved = save_project(username, project, files, entry_point, robot_model)
+        return {**saved, "branch": "main"}
+    pdir = _project_dir(username, project)
+    bdir = _branch_wc_dir(username, project, branch)
+    main_meta = _read_meta(pdir)
+    fallback_model = main_meta.get("robot_model") or "ur"
+    saved = _save_to_dir(bdir, files, entry_point=entry_point, robot_model=robot_model, fallback_model=fallback_model)
+    return {"name": os.path.basename(pdir), "branch": branch, **saved}
+
+
+def delete_branch_working_copy(username: str, project: str, branch: str) -> None:
+    if not branch or branch.strip().lower() == "main":
+        return
+    bdir = _branch_wc_dir(username, project, branch)
+    if os.path.isdir(bdir):
+        shutil.rmtree(bdir, ignore_errors=True)
+    branches_root = os.path.join(_project_dir(username, project), ".branches")
+    if os.path.isdir(branches_root) and not os.listdir(branches_root):
+        try:
+            os.rmdir(branches_root)
+        except OSError:
+            pass
 
 
 def list_all_users_projects() -> List[Dict]:
