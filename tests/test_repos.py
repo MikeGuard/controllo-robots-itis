@@ -1,4 +1,5 @@
 """Repository model: projects as folders, iterations as commits, branches, nested files, exact-version runs."""
+from fake_ad import PASSWORD
 import asyncio, sqlite3, json
 import pytest, database, workspace
 
@@ -148,13 +149,8 @@ def test_workspace_only_project_is_listed(client, admin):
 
 @pytest.fixture()
 def student(client):
-    """A registered, approved student 'dora' with a session token."""
-    client.post("/api/auth/register", json={"username": "dora", "password": "pw12345"})
-    admin = client.post("/api/auth/login", json={"username": "mike", "password": "mike2088"}).json()["token"]
-    users = client.get("/api/admin/users", headers={"Authorization": f"Bearer {admin}"}).json()
-    uid = next(u["id"] for u in (users if isinstance(users, list) else users["users"]) if u["username"] == "dora")
-    client.post(f"/api/admin/users/{uid}/approve", headers={"Authorization": f"Bearer {admin}"})
-    tok = client.post("/api/auth/login", json={"username": "dora", "password": "pw12345"}).json()["token"]
+    """The student 'dora', signed in."""
+    tok = client.post("/api/auth/login", json={"username": "dora", "password": PASSWORD}).json()["token"]
     return {"Authorization": f"Bearer {tok}"}
 
 

@@ -1,7 +1,11 @@
 import os
 import json
 
+from dotenv import load_dotenv
+
 CONFIG_DIR = os.path.dirname(os.path.abspath(__file__))
+# Active Directory settings (AD_*, see .env.example). Variables already set in the environment win.
+load_dotenv(os.environ.get("UR_ENV_FILE") or os.path.join(CONFIG_DIR, ".env"))
 RUNTIME_CONFIG_PATH = os.path.join(CONFIG_DIR, "runtime_config.json")
 
 # Default settings

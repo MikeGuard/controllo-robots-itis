@@ -96,7 +96,7 @@ pip install --upgrade pip
 # Install core web framework and async database packages
 pip install --prefer-binary \
     --extra-index-url https://www.piwheels.org/simple \
-    fastapi "uvicorn[standard]" jinja2 aiosqlite websockets python-multipart
+    fastapi "uvicorn[standard]" jinja2 aiosqlite websockets python-multipart ldap3 python-dotenv
 
 # Install pyniryo without dependencies to prevent pulling obsolete enum34 on Python 3.4+
 pip install --no-deps pyniryo==1.2.5
@@ -173,6 +173,16 @@ EOF
 # Ensure files in directory have correct ownership
 if [ -n "$SUDO_USER" ]; then
     sudo chown -R "$TARGET_USER:$TARGET_USER" "$DIR"
+fi
+
+# Sign-in is done against Active Directory: without .env nobody can log in
+if [ ! -f "$DIR/.env" ]; then
+    cp "$DIR/.env.example" "$DIR/.env"
+    chmod 600 "$DIR/.env"
+    if [ -n "$SUDO_USER" ]; then
+        sudo chown "$TARGET_USER:$TARGET_USER" "$DIR/.env"
+    fi
+    echo "⚠️  Created .env: edit it with your Active Directory server and OUs before anyone can sign in."
 fi
 
 # Ask interactively if neither flag was given and running in a terminal

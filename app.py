@@ -8,6 +8,7 @@ import asyncio
 import os
 import sys
 import secrets
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 from typing import Dict, List, Optional, Set, Any
 
@@ -23,6 +24,7 @@ import json
 
 import database
 import config
+import ad_auth
 from execution_engine import engine
 from safety import validate_python_code, project_module_names
 from simulator import simulate_script, run_simulation_isolated
@@ -35,6 +37,10 @@ STATIC_DIR = os.path.join(BASE_DIR, "static")
 
 # In-memory session store: token -> {"id": int, "username": str, "role": str}
 active_sessions: Dict[str, Dict[str, Any]] = {}
+
+# Sign-ins wait on the domain controller in their own threads: a slow or dead one must not use up the
+# default pool, which the emergency stop relies on.
+_ad_logins = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ad-login")
 
 
 @asynccontextmanager
@@ -160,24 +166,9 @@ class ConfigUpdateRequest(BaseModel):
     robot_model: Optional[str] = None       # "ur" | "niryo"
 
 
-class RegisterRequest(BaseModel):
-    username: str
-    password: str
-
-
 class LoginRequest(BaseModel):
     username: str
     password: str
-
-
-class UserStatusUpdateRequest(BaseModel):
-    status: str
-
-
-class CreateAdminUserRequest(BaseModel):
-    username: str
-    password: str
-    permissions: List[str] = []
 
 
 class UpdatePermissionsRequest(BaseModel):
@@ -305,42 +296,6 @@ async def check_robot_reachability(ip: Optional[str] = None, model: Optional[str
 
 # --- Authentication Endpoints ---
 
-@app.post("/api/auth/register")
-async def register_user(payload: RegisterRequest):
-    """Registers a new student account (sets status to 'pending' awaiting admin approval)."""
-    username = payload.username.strip()
-    password = payload.password.strip()
-
-    if not username:
-        raise HTTPException(status_code=400, detail="Username is required.")
-    if len(password) < 4:
-        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
-
-    existing = await database.get_user_by_username(username)
-    if existing:
-        raise HTTPException(status_code=400, detail="Username already exists. Please choose a different name.")
-
-    try:
-        user_id = await database.create_user(username, password, role="student", status="pending")
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to create account: {e}")
-
-    await broadcast_to_admins({"type": "new_user_registered", "username": username, "id": user_id})
-    return {
-        "status": "pending",
-        "user_id": user_id,
-        "username": username,
-        "message": "Account created successfully. Awaiting instructor approval before login."
-    }
-
-
-@app.get("/api/auth/students")
-async def get_approved_students_list():
-    """Returns list of approved students for dropdown selection on the login page."""
-    students = await database.get_approved_students()
-    return {"students": students}
-
-
 def verify_authenticated_user(authorization: Optional[str]) -> Dict[str, Any]:
     """The session behind an 'Authorization: Bearer <token>' header (any role), or 401. Every check below starts here."""
     if not authorization:
@@ -408,38 +363,26 @@ def project_code_errors(files: Optional[Dict[str, str]], code: Optional[str] = N
 
 @app.post("/api/auth/login")
 async def login_user(payload: LoginRequest):
-    """Authenticates a student, admin, or superadmin (mike) user."""
+    """Signs a teacher or student in with their Active Directory account."""
     username = payload.username.strip()
-    password = payload.password.strip()
+    password = payload.password   # never trimmed: spaces can be part of a domain password
 
     if not username or not password:
         raise HTTPException(status_code=400, detail="Username and password are required.")
 
-    user = await database.verify_user_credentials(username, password)
-    if not user:
-        raise HTTPException(status_code=401, detail="Invalid username or password.")
+    try:
+        identity = await asyncio.get_running_loop().run_in_executor(
+            _ad_logins, ad_auth.authenticate, username, password)
+    except ad_auth.InvalidCredentials as e:
+        raise HTTPException(status_code=401, detail=str(e))
+    except ad_auth.NotAuthorized as e:
+        raise HTTPException(status_code=403, detail=str(e))
+    except ad_auth.ADUnavailable as e:
+        raise HTTPException(status_code=503, detail=str(e))
 
-    if user["status"] == "pending":
-        raise HTTPException(
-            status_code=403,
-            detail="Your account is currently pending instructor approval. Please ask your instructor to approve your registration."
-        )
-    elif user["status"] == "rejected":
-        raise HTTPException(
-            status_code=403,
-            detail="Your account registration has been rejected by the instructor."
-        )
-
-    # Determine user permissions
-    role = user.get("role", "student")
-    if role == "superadmin":
-        perms = ["*"]
-    elif role == "admin":
-        perms = user.get("permissions") or []
-        if not perms and not user.get("is_trusted"):
-            perms = ["can_execute", "can_emergency_stop", "can_edit_config", "can_manage_examples", "can_manage_students", "can_direct_send"]
-    else:
-        perms = []
+    user = await database.sync_ad_user(identity.username, identity.is_teacher, identity.is_superadmin)
+    role = user["role"]
+    perms = user.get("permissions") or []
 
     # Generate session token
     token = secrets.token_hex(24)
@@ -499,64 +442,10 @@ async def logout_user(authorization: Optional[str] = Header(default=None)):
 
 @app.get("/api/admin/users")
 async def get_all_users_admin(authorization: Optional[str] = Header(default=None)):
-    """Lists all users (pending, approved, rejected) for the instructor."""
+    """Lists the Active Directory users who have signed in at least once."""
     verify_any_admin(authorization)
     users = await database.get_all_users()
     return {"users": users}
-
-
-@app.post("/api/admin/users/{user_id}/status")
-async def update_user_status_endpoint(
-    user_id: int,
-    payload: UserStatusUpdateRequest,
-    authorization: Optional[str] = Header(default=None)
-):
-    """Allows instructor to approve or reject a student account."""
-    verify_admin_permission(authorization, "can_manage_students")
-    status = payload.status.lower().strip()
-    if status not in ("approved", "rejected", "pending"):
-        raise HTTPException(status_code=400, detail="Status must be 'approved', 'rejected', or 'pending'.")
-
-    success = await database.update_user_status(user_id, status)
-    if not success:
-        raise HTTPException(status_code=404, detail="User not found.")
-
-    await broadcast_to_admins({"type": "user_status_changed", "id": user_id, "status": status})
-    return {"status": "updated", "id": user_id, "new_status": status}
-
-
-@app.post("/api/admin/users/{user_id}/approve")
-async def approve_user_endpoint(user_id: int, authorization: Optional[str] = Header(default=None)):
-    """Convenience endpoint allowing instructor to approve a student account."""
-    verify_admin_permission(authorization, "can_manage_students")
-    success = await database.update_user_status(user_id, "approved")
-    if not success:
-        raise HTTPException(status_code=404, detail="User not found.")
-    await broadcast_to_admins({"type": "user_status_changed", "id": user_id, "status": "approved"})
-    return {"status": "approved", "id": user_id}
-
-
-@app.post("/api/admin/users/{user_id}/reject")
-async def reject_user_endpoint(user_id: int, authorization: Optional[str] = Header(default=None)):
-    """Convenience endpoint allowing instructor to reject a student registration."""
-    verify_admin_permission(authorization, "can_manage_students")
-    success = await database.update_user_status(user_id, "rejected")
-    if not success:
-        raise HTTPException(status_code=404, detail="User not found.")
-    await broadcast_to_admins({"type": "user_status_changed", "id": user_id, "status": "rejected"})
-    return {"status": "rejected", "id": user_id}
-
-
-@app.delete("/api/admin/users/{user_id}")
-async def delete_user_endpoint(user_id: int, authorization: Optional[str] = Header(default=None)):
-    """Allows instructor to remove a user account."""
-    verify_admin_permission(authorization, "can_manage_students")
-    success = await database.delete_user(user_id)
-    if not success:
-        raise HTTPException(status_code=400, detail="Cannot delete superadmin/admin user or user not found.")
-
-    await broadcast_to_admins({"type": "user_deleted", "id": user_id})
-    return {"status": "deleted", "id": user_id}
 
 
 @app.get("/api/admin/admins")
@@ -568,47 +457,13 @@ async def get_admins_endpoint(authorization: Optional[str] = Header(default=None
     return {"admins": admins}
 
 
-@app.post("/api/admin/create-admin")
-async def create_admin_endpoint(
-    payload: CreateAdminUserRequest,
-    authorization: Optional[str] = Header(default=None)
-):
-    """Allows superadmin (mike) to create new admin users with granular permissions."""
-    verify_superadmin(authorization, "Only Superadmin can create new admin accounts.")
-
-    username = payload.username.strip()
-    password = payload.password.strip()
-    if not username:
-        raise HTTPException(status_code=400, detail="Username is required.")
-    if len(password) < 4:
-        raise HTTPException(status_code=400, detail="Password must be at least 4 characters.")
-
-    existing = await database.get_user_by_username(username)
-    if existing:
-        raise HTTPException(status_code=400, detail=f"User '{username}' already exists.")
-
-    try:
-        user_id = await database.create_user(
-            username=username,
-            password=password,
-            role="admin",
-            status="approved",
-            permissions=payload.permissions
-        )
-    except Exception as e:
-        raise HTTPException(status_code=400, detail=f"Failed to create admin: {e}")
-
-    await broadcast_to_admins({"type": "admin_created", "id": user_id, "username": username})
-    return {"status": "created", "id": user_id, "username": username, "permissions": payload.permissions}
-
-
 @app.put("/api/admin/users/{user_id}/permissions")
 async def update_permissions_endpoint(
     user_id: int,
     payload: UpdatePermissionsRequest,
     authorization: Optional[str] = Header(default=None)
 ):
-    """Allows superadmin (mike) to modify granular permissions of an admin."""
+    """Allows a superadmin to modify the granular permissions of a teacher or trusted student."""
     verify_superadmin(authorization, "Only Superadmin can modify admin permissions.")
 
     success = await database.update_user_permissions(user_id, payload.permissions)

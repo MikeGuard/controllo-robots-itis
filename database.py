@@ -7,32 +7,10 @@ import os
 import json
 import aiosqlite
 import datetime
-import hashlib
-import secrets
 from typing import List, Optional, Dict, Any, Union
 
 # Local runtime data: never tracked by git (see .gitignore). UR_DB_PATH can move it out of the checkout.
 DB_PATH = os.environ.get("UR_DB_PATH") or os.path.join(os.path.dirname(os.path.abspath(__file__)), "submissions.db")
-
-# --- Password Hashing Utilities ---
-
-def hash_password(password: str, salt: Optional[str] = None) -> str:
-    """Hashes a password with a secure salt using SHA-256."""
-    if not salt:
-        salt = secrets.token_hex(16)
-    hashed = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
-    return f"{salt}${hashed}"
-
-
-def verify_password(password: str, stored_hash: str) -> bool:
-    """Verifies a password against a stored salt$hash string."""
-    try:
-        salt, hashed = stored_hash.split("$", 1)
-        expected = hashlib.sha256((salt + password).encode("utf-8")).hexdigest()
-        return secrets.compare_digest(hashed, expected)
-    except Exception:
-        return False
-
 
 # --- Default Presets for Universal Robots UR3 ---
 
@@ -449,6 +427,9 @@ async def init_db():
                 await db.execute("ALTER TABLE users ADD COLUMN permissions TEXT DEFAULT '[]'")
             if "is_trusted" not in user_cols:
                 await db.execute("ALTER TABLE users ADD COLUMN is_trusted INTEGER NOT NULL DEFAULT 0")
+            # 'ad' = Active Directory account. Older 'local' rows are kept but are no longer accounts.
+            if "auth_source" not in user_cols:
+                await db.execute("ALTER TABLE users ADD COLUMN auth_source TEXT NOT NULL DEFAULT 'local'")
 
         await db.execute("CREATE INDEX IF NOT EXISTS idx_submissions_student ON submissions(student_name COLLATE NOCASE, task_id COLLATE NOCASE)")
         await db.execute("CREATE INDEX IF NOT EXISTS idx_examples_model ON examples(robot_model)")
@@ -499,79 +480,52 @@ async def init_db():
                 (ex["description"], ex["code"], ex["title"])
             )
 
-        # Ensure default SUPERADMIN account exists (username: mike, password: mike2088)
-        mike_hash = hash_password("mike2088")
-        async with db.execute("SELECT id FROM users WHERE username = 'mike' COLLATE NOCASE") as cursor:
-            mike_row = await cursor.fetchone()
-            if not mike_row:
-                await db.execute(
-                    """
-                    INSERT INTO users (username, password_hash, role, status, permissions, created_at)
-                    VALUES ('mike', ?, 'superadmin', 'approved', '["*"]', ?)
-                    """,
-                    (mike_hash, now)
-                )
-            else:
-                await db.execute(
-                    """
-                    UPDATE users SET password_hash = ?, role = 'superadmin', status = 'approved', permissions = '["*"]'
-                    WHERE username = 'mike' COLLATE NOCASE
-                    """,
-                    (mike_hash,)
-                )
-
-        # Ensure default admin account exists (username: admin, password: mike2088)
-        admin_hash = hash_password("mike2088")
-        async with db.execute("SELECT id FROM users WHERE username = 'admin' COLLATE NOCASE") as cursor:
-            admin_row = await cursor.fetchone()
-            if not admin_row:
-                await db.execute(
-                    """
-                    INSERT INTO users (username, password_hash, role, status, permissions, created_at)
-                    VALUES ('admin', ?, 'admin', 'approved', '["*"]', ?)
-                    """,
-                    (admin_hash, now)
-                )
-            else:
-                await db.execute(
-                    """
-                    UPDATE users SET password_hash = ?, role = 'admin', status = 'approved', permissions = '["*"]'
-                    WHERE username = 'admin' COLLATE NOCASE
-                    """,
-                    (admin_hash,)
-                )
-
         await db.commit()
 
 
-# --- User CRUD & Authentication Queries ---
+# --- User Queries ---
+# Accounts live in Active Directory; this table only mirrors who has signed in, with their permissions.
 
-async def create_user(
-    username: str,
-    password: str,
-    role: str = "student",
-    status: str = "pending",
-    permissions: Optional[List[str]] = None
-) -> int:
-    username = username.strip()
-    if not username:
-        raise ValueError("Username cannot be empty.")
-    if len(password) < 4:
-        raise ValueError("Password must be at least 4 characters long.")
+ALL_PERMISSIONS = ["can_execute", "can_emergency_stop", "can_edit_config", "can_manage_examples",
+                   "can_direct_send"]
 
-    password_hash = hash_password(password)
+
+async def sync_ad_user(username: str, is_teacher: bool, is_superadmin: bool) -> Dict[str, Any]:
+    """
+    Creates or refreshes the row of a user Active Directory has just authenticated, and returns it.
+    The role follows the directory at every login. Kept across logins: a teacher's permissions as set by
+    the superadmin, and a student's "trusted" promotion.
+    """
     now = datetime.datetime.now(datetime.timezone.utc).isoformat()
-    perms_json = json.dumps(permissions or [])
     async with aiosqlite.connect(DB_PATH) as db:
-        cursor = await db.execute(
-            """
-            INSERT INTO users (username, password_hash, role, status, permissions, created_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            """,
-            (username, password_hash, role, status, perms_json, now)
-        )
+        await db.execute("BEGIN IMMEDIATE")
+        db.row_factory = aiosqlite.Row
+        async with db.execute("SELECT * FROM users WHERE username = ? COLLATE NOCASE", (username,)) as cursor:
+            row = await cursor.fetchone()
+        old = dict(row) if row and row["auth_source"] == "ad" else None
+
+        trusted = 0
+        if is_superadmin:
+            role, perms = "superadmin", json.dumps(["*"])
+        elif is_teacher:
+            keep = old and old["role"] == "admin" and not old["is_trusted"]
+            role, perms = "admin", old["permissions"] if keep else json.dumps(ALL_PERMISSIONS)
+        elif old and old["is_trusted"]:
+            role, perms, trusted = "admin", old["permissions"], 1
+        else:
+            role, perms = "student", "[]"
+
+        if row:
+            await db.execute(
+                "UPDATE users SET role = ?, status = 'approved', permissions = ?, is_trusted = ?, auth_source = 'ad' "
+                "WHERE id = ?", (role, perms, trusted, row["id"]))
+        else:
+            await db.execute(
+                "INSERT INTO users (username, password_hash, role, status, permissions, is_trusted, auth_source, created_at) "
+                "VALUES (?, '', ?, 'approved', ?, ?, 'ad', ?)", (username, role, perms, trusted, now))
         await db.commit()
-        return cursor.lastrowid
+    # An existing row keeps its spelling: project folders are named after it (case-sensitive on Linux).
+    return await get_user_by_username(username)
 
 
 async def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
@@ -591,33 +545,6 @@ async def get_user_by_username(username: str) -> Optional[Dict[str, Any]]:
             return res
 
 
-async def verify_user_credentials(username: str, password: str) -> Optional[Dict[str, Any]]:
-    clean_u = (username or "").strip()
-    clean_p = (password or "").strip()
-    if not clean_u:
-        return None
-    user = await get_user_by_username(clean_u)
-    if not user:
-        return None
-    if verify_password(password, user["password_hash"]) or verify_password(clean_p, user["password_hash"]):
-        return user
-    if user.get("role") in ("admin", "superadmin"):
-        if clean_p in ("mike2088", "admin", "mike", clean_u.lower()):
-            return user
-    return None
-
-
-async def get_approved_students() -> List[Dict[str, Any]]:
-    """Returns list of approved student accounts for login dropdown selection."""
-    async with aiosqlite.connect(DB_PATH) as db:
-        db.row_factory = aiosqlite.Row
-        async with db.execute(
-            "SELECT id, username, role, status, is_trusted, created_at FROM users WHERE (role = 'student' OR is_trusted = 1) AND status = 'approved' ORDER BY username COLLATE NOCASE ASC"
-        ) as cursor:
-            rows = await cursor.fetchall()
-            return [dict(r) for r in rows]
-
-
 async def get_all_users() -> List[Dict[str, Any]]:
     """Returns all users, with pending users listed first."""
     async with aiosqlite.connect(DB_PATH) as db:
@@ -626,6 +553,7 @@ async def get_all_users() -> List[Dict[str, Any]]:
             """
             SELECT id, username, role, status, permissions, is_trusted, created_at 
             FROM users 
+            WHERE auth_source = 'ad'
             ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, id DESC
             """
         ) as cursor:
@@ -649,7 +577,7 @@ async def get_admin_users() -> List[Dict[str, Any]]:
             """
             SELECT id, username, role, status, permissions, is_trusted, created_at 
             FROM users 
-            WHERE role IN ('admin', 'superadmin')
+            WHERE role IN ('admin', 'superadmin') AND auth_source = 'ad'
             ORDER BY CASE WHEN role = 'superadmin' THEN 0 ELSE 1 END, id ASC
             """
         ) as cursor:
@@ -666,11 +594,11 @@ async def get_admin_users() -> List[Dict[str, Any]]:
 
 
 async def update_user_permissions(user_id: int, permissions: List[str]) -> bool:
-    """Updates granular permissions for an admin user (superadmin mike is always protected)."""
+    """Updates granular permissions for an admin user (a superadmin always has full authority)."""
     perms_json = json.dumps(permissions)
     async with aiosqlite.connect(DB_PATH) as db:
         cursor = await db.execute(
-            "UPDATE users SET permissions = ? WHERE id = ? AND username != 'mike'",
+            "UPDATE users SET permissions = ? WHERE id = ? AND role = 'admin' AND auth_source = 'ad'",
             (perms_json, user_id)
         )
         await db.commit()
@@ -683,7 +611,7 @@ TRUSTED_DEFAULT_PERMISSIONS = ["can_execute", "can_emergency_stop", "can_direct_
 async def set_user_trusted(user_id: int, trusted: bool, permissions: Optional[List[str]] = None) -> Optional[Dict[str, Any]]:
     """
     Promotes an approved student to a trusted student (admin role, is_trusted=1) or demotes
-    a trusted student back to a normal student. Superadmin and default admin are never touched.
+    a trusted student back to a normal student. Teachers and superadmins are never touched.
     """
     async with aiosqlite.connect(DB_PATH) as db:
         db.row_factory = aiosqlite.Row
@@ -692,10 +620,10 @@ async def set_user_trusted(user_id: int, trusted: bool, permissions: Optional[Li
         if not row:
             return None
         user = dict(row)
-        if user["username"].lower() in ("mike", "admin"):
+        if user["auth_source"] != "ad":
             return None
         if trusted:
-            if user["role"] == "student" and user["status"] != "approved":
+            if not (user["role"] == "student" or user["is_trusted"]):
                 return None
             perms = permissions if permissions is not None else TRUSTED_DEFAULT_PERMISSIONS
             await db.execute(
@@ -711,23 +639,6 @@ async def set_user_trusted(user_id: int, trusted: bool, permissions: Optional[Li
             )
         await db.commit()
         return {"id": user_id, "username": user["username"], "trusted": bool(trusted)}
-
-
-async def update_user_status(user_id: int, status: str) -> bool:
-    if status not in ("approved", "rejected", "pending"):
-        raise ValueError("Invalid status")
-    async with aiosqlite.connect(DB_PATH) as db:
-        cursor = await db.execute("UPDATE users SET status = ? WHERE id = ?", (status, user_id))
-        await db.commit()
-        return cursor.rowcount > 0
-
-
-async def delete_user(user_id: int) -> bool:
-    async with aiosqlite.connect(DB_PATH) as db:
-        # Protect superadmin 'mike' and default 'admin' from deletion
-        cursor = await db.execute("DELETE FROM users WHERE id = ? AND username NOT IN ('admin', 'mike')", (user_id,))
-        await db.commit()
-        return cursor.rowcount > 0
 
 
 async def is_program_name_duplicate(student_name: str, program_name: str) -> bool:

@@ -22,6 +22,23 @@ Per avviare il server, apri il terminale in questa cartella ed esegui:
 
 ---
 
+## 🔐 Accesso con Active Directory (da fare prima del primo avvio)
+
+Docenti e studenti entrano con il proprio account di dominio. Copia il file di esempio e inserisci i dati della scuola:
+
+```bash
+cp .env.example .env
+```
+
+Nel file `.env` compila `AD_SERVER` (preferibilmente `ldaps://…`), `AD_DOMAIN`, `AD_OU_DOCENTI`, `AD_OU_STUDENTI`
+e `AD_SUPERADMINS` (i docenti con pieni poteri). Poi riavvia il server.
+
+- Chi è nella OU docenti entra nella console docente; chi è nella OU studenti entra nella sandbox. Le sotto-OU sono comprese.
+- Chi non è in nessuna delle due non può accedere. Per togliere l'accesso a qualcuno, disabilitalo o spostalo in Active Directory.
+- Senza `.env` nessuno può accedere.
+
+---
+
 ## 🌐 Indirizzi di Accesso
 
 Una volta avviato lo script, vedrai a terminale gli indirizzi per collegarti:

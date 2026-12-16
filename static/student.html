@@ -730,7 +730,7 @@ No output. Run a simulation or submit to see logs.
         </div>
     </div>
 
-    <!-- Student Authentication Modal (Login & Registration) -->
+    <!-- Sign-in Modal (Active Directory accounts) -->
     <div id="authModal" class="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/85 backdrop-blur-md p-4">
         <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-md shadow-2xl p-6 space-y-5">
             
@@ -738,16 +738,14 @@ No output. Run a simulation or submit to see logs.
             <div id="loginFormSection" class="space-y-4">
                 <div class="text-center space-y-1">
                     <h2 class="text-lg font-bold text-white">Student Lab Login</h2>
-                    <p class="text-xs text-slate-400">Select your student account and enter your password</p>
+                    <p class="text-xs text-slate-400">Sign in with your school account</p>
                 </div>
 
                 <div id="loginAlert" class="hidden p-3 rounded-lg text-xs font-medium"></div>
 
                 <div>
-                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Select Student User</label>
-                    <select id="loginStudentSelect" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 transition">
-                        <option value="">-- Loading Approved Students --</option>
-                    </select>
+                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Username</label>
+                    <input id="loginUsername" type="text" placeholder="e.g., mario.rossi" autocomplete="username" autocapitalize="none" spellcheck="false" onkeydown="if(event.key==='Enter') submitStudentLogin()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-blue-500 transition">
                 </div>
 
                 <div>
@@ -759,50 +757,10 @@ No output. Run a simulation or submit to see logs.
                     <span>Log In &amp; Enter Lab</span>
                 </button>
 
-                <div class="text-center pt-2 border-t border-slate-800 space-y-2">
-                    <button onclick="toggleAuthMode('register')" class="text-xs text-sky-400 hover:text-sky-300 font-medium block w-full text-center">
-                        New Student? Create an Account
-                    </button>
-                    <div class="pt-2 border-t border-slate-800/80">
+                <div class="text-center pt-2 border-t border-slate-800">
                         <button onclick="toggleAuthMode('manager')" class="btn btn-sm btn-primary w-full">
                             <span>Manager sign-in</span>
                         </button>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Registration Form -->
-            <div id="registerFormSection" class="hidden space-y-4">
-                <div class="text-center space-y-1">
-                    <h2 class="text-lg font-bold text-white">Student Registration</h2>
-                    <p class="text-xs text-slate-400">Register your student account for instructor approval</p>
-                </div>
-
-                <div id="registerAlert" class="hidden p-3 rounded-lg text-xs font-medium"></div>
-
-                <div>
-                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Your Name / Username</label>
-                    <input id="regUsername" type="text" placeholder="e.g., Alice Smith" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500 transition">
-                </div>
-
-                <div>
-                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Set Password</label>
-                    <input id="regPassword" type="password" placeholder="Minimum 4 characters" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500 transition">
-                </div>
-
-                <div>
-                    <label class="block text-xs font-semibold text-slate-300 mb-1.5">Confirm Password</label>
-                    <input id="regConfirmPassword" type="password" placeholder="Re-enter password" onkeydown="if(event.key==='Enter') submitStudentRegister()" class="w-full bg-slate-950 border border-slate-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-emerald-500 transition">
-                </div>
-
-                <button id="btnRegisterSubmit" onclick="submitStudentRegister()" class="btn btn-sm btn-primary w-full">
-                    <span>Create Account (Submit for Approval)</span>
-                </button>
-
-                <div class="text-center pt-2 border-t border-slate-800">
-                    <button type="button" onclick="toggleAuthMode('login')" class="text-xs text-slate-400 hover:text-white font-medium">
-                        &larr; Back to Login
-                    </button>
                 </div>
             </div>
 
@@ -1279,58 +1237,42 @@ print("Routine completed successfully!")
                 } catch(e) {}
             }
 
-            // Not authenticated -> show login modal and load approved students
+            // Not authenticated -> show login modal
             showAuthModal();
         }
 
         function showAuthModal() {
             document.getElementById("authModal").classList.remove("hidden");
             toggleAuthMode("login");
-            fetchApprovedStudents();
         }
 
         function toggleAuthMode(mode) {
             const loginSec = document.getElementById("loginFormSection");
-            const regSec = document.getElementById("registerFormSection");
             const mgrSec = document.getElementById("managerFormSection");
             clearAuthAlerts();
 
-            if (mode === "register") {
+            if (mode === "manager") {
                 if (loginSec) loginSec.classList.add("hidden");
-                if (mgrSec) mgrSec.classList.add("hidden");
-                if (regSec) regSec.classList.remove("hidden");
-                const regU = document.getElementById("regUsername");
-                if (regU) regU.focus();
-            } else if (mode === "manager") {
-                if (loginSec) loginSec.classList.add("hidden");
-                if (regSec) regSec.classList.add("hidden");
                 if (mgrSec) mgrSec.classList.remove("hidden");
-                const mgrPass = document.getElementById("managerPassword");
-                if (mgrPass) mgrPass.focus();
+                const mgrUser = document.getElementById("managerUsername");
+                if (mgrUser) mgrUser.focus();
             } else {
-                if (regSec) regSec.classList.add("hidden");
                 if (mgrSec) mgrSec.classList.add("hidden");
                 if (loginSec) loginSec.classList.remove("hidden");
-                fetchApprovedStudents();
-                const loginPass = document.getElementById("loginPassword");
-                if (loginPass) loginPass.focus();
+                const loginUser = document.getElementById("loginUsername");
+                if (loginUser) loginUser.focus();
             }
         }
 
         function clearAuthAlerts() {
             const lAlert = document.getElementById("loginAlert");
-            const rAlert = document.getElementById("registerAlert");
             const mAlert = document.getElementById("managerAlert");
             if (lAlert) { lAlert.className = "hidden"; lAlert.innerText = ""; }
-            if (rAlert) { rAlert.className = "hidden"; rAlert.innerText = ""; }
             if (mAlert) { mAlert.className = "hidden"; mAlert.innerText = ""; }
         }
 
         function showAuthAlert(type, message, isError = true) {
-            let elId = "loginAlert";
-            if (type === "register") elId = "registerAlert";
-            if (type === "manager") elId = "managerAlert";
-            const el = document.getElementById(elId);
+            const el = document.getElementById(type === "manager" ? "managerAlert" : "loginAlert");
             if (!el) return;
             el.className = isError
                 ? "p-3 rounded-lg text-xs font-medium bg-rose-950/80 border border-rose-800 text-rose-300"
@@ -1339,46 +1281,15 @@ print("Routine completed successfully!")
             el.classList.remove("hidden");
         }
 
-        async function fetchApprovedStudents() {
-            const sel = document.getElementById("loginStudentSelect");
-            if (!sel) return;
-            sel.innerHTML = '<option value="">-- Loading Approved Students --</option>';
-
-            try {
-                const res = await fetch('/api/auth/students');
-                if (!res.ok) {
-                    sel.innerHTML = '<option value="">(Error loading students)</option>';
-                    return;
-                }
-                const data = await res.json();
-                const students = data.students || [];
-
-                if (students.length === 0) {
-                    sel.innerHTML = '<option value="">No approved accounts</option>';
-                    return;
-                }
-
-                sel.innerHTML = '<option value="">-- Select Your Name --</option>' +
-                    students.map(s => `<option value="${escapeHtml(s.username)}">${escapeHtml(s.username)}</option>`).join("");
-
-                if (currentStudentUser && currentStudentUser.username) {
-                    sel.value = currentStudentUser.username;
-                }
-            } catch (e) {
-                console.warn("Could not fetch students list:", e);
-                sel.innerHTML = '<option value="">(Error loading students)</option>';
-            }
-        }
-
         async function submitStudentLogin() {
-            const sel = document.getElementById("loginStudentSelect");
+            const userInput = document.getElementById("loginUsername");
             const passInput = document.getElementById("loginPassword");
 
-            const username = sel ? sel.value.trim() : "";
+            const username = userInput ? userInput.value.trim() : "";
             const password = passInput ? passInput.value : "";
 
             if (!username) {
-                showAuthAlert("login", "Please select your student username from the dropdown.");
+                showAuthAlert("login", "Please enter your username.");
                 return;
             }
             if (!password) {
@@ -1405,6 +1316,7 @@ print("Routine completed successfully!")
                     return;
                 }
 
+                if (passInput) passInput.value = "";
                 const role = data.role || (data.user ? data.user.role : "student");
                 currentAuthToken = data.token;
                 currentStudentUser = data.user || { username, role };
@@ -1475,6 +1387,7 @@ print("Routine completed successfully!")
                     return;
                 }
 
+                if (passInput) passInput.value = "";
                 sessionStorage.setItem("ur_admin_token", data.token);
                 localStorage.setItem("ur_admin_token", data.token);
                 sessionStorage.setItem("ur_admin_user", JSON.stringify(data.user));
@@ -1492,68 +1405,6 @@ print("Routine completed successfully!")
                 if (btn) {
                     btn.disabled = false;
                     btn.innerText = "Unlock Manager Console";
-                }
-            }
-        }
-
-        async function submitStudentRegister() {
-            const userEl = document.getElementById("regUsername");
-            const passEl = document.getElementById("regPassword");
-            const confirmEl = document.getElementById("regConfirmPassword");
-
-            const username = userEl ? userEl.value.trim() : "";
-            const password = passEl ? passEl.value.trim() : "";
-            const confirm = confirmEl ? confirmEl.value.trim() : "";
-
-            if (!username) {
-                showAuthAlert("register", "Please enter your username / name.");
-                return;
-            }
-            if (password.length < 4) {
-                showAuthAlert("register", "Password must be at least 4 characters.");
-                return;
-            }
-            if (password !== confirm) {
-                showAuthAlert("register", "Passwords do not match.");
-                return;
-            }
-
-            const btn = document.getElementById("btnRegisterSubmit");
-            if (btn) {
-                btn.disabled = true;
-                btn.innerText = "Creating account...";
-            }
-
-            try {
-                const res = await fetch('/api/auth/register', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ username, password })
-                });
-                const data = await res.json();
-
-                if (!res.ok) {
-                    showAuthAlert("register", data.detail || "Registration failed.");
-                    if (btn) {
-                        btn.disabled = false;
-                        btn.innerText = "Create Account (Submit for Approval)";
-                    }
-                    return;
-                }
-
-                showAuthAlert("register", `Account "${username}" registered! Please ask your instructor to approve your account before logging in.`, false);
-                if (passEl) passEl.value = "";
-                if (confirmEl) confirmEl.value = "";
-                setTimeout(() => {
-                    toggleAuthMode("login");
-                    fetchApprovedStudents();
-                }, 2500);
-            } catch (e) {
-                showAuthAlert("register", "Network error: " + e.message);
-            } finally {
-                if (btn) {
-                    btn.disabled = false;
-                    btn.innerText = "Create Account (Submit for Approval)";
                 }
             }
         }

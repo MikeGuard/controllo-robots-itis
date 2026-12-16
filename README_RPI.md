@@ -36,6 +36,15 @@ cd controllo-robots-itis
 
 ---
 
+## Active Directory sign-in (required)
+
+Users sign in with their domain accounts. `setup_rpi.sh` creates `.env` from `.env.example` if it is missing:
+edit it (`nano .env`; see section 3.3 of [GEMINI.md](GEMINI.md)) and restart the service. The Pi must be able to reach
+the domain controller on port 636, resolve its name, and have the right time. After a `git pull` that brings this
+feature, run `./setup_rpi.sh` again to install the new packages.
+
+---
+
 ## 3. Running the Server
 
 ### Option A: Automatic Background Service (Recommended)
@@ -79,9 +88,19 @@ Everything the lab creates while running is local to the Pi and is **not in git*
 
 | What | Where |
 | :--- | :--- |
-| Accounts, submissions, commits, examples | `submissions.db` (+ `submissions.db-wal` / `-shm` while running) |
+| Permissions, submissions, commits, examples | `submissions.db` (+ `submissions.db-wal` / `-shm` while running) |
+| Active Directory settings | `.env` |
 | Robot model and IPs | `runtime_config.json` |
 | Student project folders | `~/ur_platform_workspaces/` (outside the repository) |
+
+**First update that brings Active Directory sign-in:** a plain restart is not enough, because new packages are needed
+and nobody can sign in without `.env`. After `git pull`, run these, filling in `.env` before the restart:
+
+```bash
+./setup_rpi.sh
+nano .env
+sudo systemctl restart ur-platform
+```
 
 Normal update:
 ```bash

@@ -2,15 +2,12 @@
 import os
 import pytest
 import workspace
+from fake_ad import PASSWORD
 
 
 @pytest.fixture()
-def student(client, admin):
-    client.post("/api/auth/register", json={"username": "newbie", "password": "pw12345"})
-    users = client.get("/api/admin/users", headers=admin).json()
-    uid = next(u["id"] for u in (users if isinstance(users, list) else users["users"]) if u["username"] == "newbie")
-    client.post(f"/api/admin/users/{uid}/approve", headers=admin)
-    tok = client.post("/api/auth/login", json={"username": "newbie", "password": "pw12345"}).json()["token"]
+def student(client):
+    tok = client.post("/api/auth/login", json={"username": "newbie", "password": PASSWORD}).json()["token"]
     return {"Authorization": f"Bearer {tok}"}
 
 

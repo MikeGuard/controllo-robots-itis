@@ -14,5 +14,7 @@ venv/
 *.sqlite
 *.sqlite3
 runtime_config.json
+# Active Directory settings of this installation (template: .env.example)
+.env
 # stray temp scripts
 tmp*.py

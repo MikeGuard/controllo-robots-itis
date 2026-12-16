@@ -161,8 +161,6 @@
             <button onclick="openUsersModal()"
                 class="btn btn-sm">
                 <span>Users &amp; Students</span>
-                <span id="pendingUsersBadge"
-                    class="hidden px-1.5 py-0.5 rounded-full text-[11px] font-bold bg-rose-500 text-white animate-pulse">0</span>
             </button>
             <button type="button" data-theme-toggle onclick="Theme.toggle()" class="btn btn-sm btn-ghost" title="Switch light / dark theme">Light mode</button>
 
@@ -787,7 +785,7 @@
         <div class="bg-slate-900 border border-slate-700 rounded-2xl w-full max-w-sm shadow-2xl p-6 space-y-5">
             <div class="text-center space-y-1">
                 <h2 class="text-lg font-bold text-white">Robot Manager Access</h2>
-                <p class="text-xs text-slate-400">Enter admin or superadmin credentials</p>
+                <p class="text-xs text-slate-400">Sign in with your school account</p>
             </div>
 
             <div id="adminLoginAlert" class="hidden p-3 rounded-lg text-xs font-medium"></div>
@@ -823,16 +821,11 @@
                 <button onclick="closeUsersModal()" class="text-slate-400 hover:text-white text-lg font-bold">&times;</button>
             </div>
 
-            <!-- Tabs: Pending Approvals / Approved Students / Admin Accounts / Student Code Explorer -->
+            <!-- Tabs: Students / Admin Accounts / Student Code Explorer -->
             <div class="flex border-b border-slate-800 bg-slate-900 px-5 pt-3 space-x-4 overflow-x-auto">
-                <button id="tabBtnPending" onclick="switchUsersTab('pending')"
-                    class="pb-2.5 text-xs font-bold text-indigo-400 border-b-2 border-indigo-500 transition flex items-center space-x-1.5 whitespace-nowrap">
-                    <span>Pending Student Approvals</span>
-                    <span id="tabPendingCount" class="px-1.5 py-0.5 rounded-full text-[11px] bg-rose-500 text-white font-bold">0</span>
-                </button>
                 <button id="tabBtnApproved" onclick="switchUsersTab('approved')"
-                    class="pb-2.5 text-xs font-bold text-slate-400 hover:text-slate-200 transition whitespace-nowrap">
-                    <span>Approved Students</span>
+                    class="pb-2.5 text-xs font-bold text-indigo-400 border-b-2 border-indigo-500 transition whitespace-nowrap">
+                    <span>Students</span>
                 </button>
                 <button id="tabBtnAdmins" onclick="switchUsersTab('admins')"
                     class="hidden pb-2.5 text-xs font-bold text-slate-400 hover:text-amber-300 transition flex items-center space-x-1.5 whitespace-nowrap">
@@ -846,118 +839,16 @@
             </div>
 
             <div class="p-5 overflow-y-auto space-y-4 flex-1 min-h-0">
-                <!-- Pending List -->
-                <div id="usersPendingContainer" class="space-y-2">
-                    <div class="p-4 text-xs text-slate-500 text-center">Loading pending users...</div>
-                </div>
-
                 <!-- Approved List -->
-                <div id="usersApprovedContainer" class="hidden space-y-2">
-                    <div class="p-4 text-xs text-slate-500 text-center">Loading approved users...</div>
+                <div id="usersApprovedContainer" class="space-y-2">
+                    <div class="p-4 text-xs text-slate-500 text-center">Loading students...</div>
                 </div>
 
                 <!-- Admin Accounts & Permissions Container -->
                 <div id="usersAdminsContainer" class="hidden space-y-4">
-                    <div class="p-3.5 bg-slate-850 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
-                        <div>
-                            <div class="flex items-center space-x-2">
-                                <span class="text-xs font-bold text-amber-300 uppercase tracking-wider">Superadmin Delegation Console</span>
-                                <span class="px-1.5 py-0.5 rounded text-[11px] bg-amber-500/20 text-amber-400 border border-amber-500/30 font-mono font-bold">RBAC</span>
-                            </div>
-                            <p class="text-[11px] text-slate-400 mt-0.5">Create new admin accounts and customize what each administrator is authorized to do.</p>
-                        </div>
-                        <button onclick="toggleCreateAdminForm()" id="btnToggleCreateAdmin"
-                            class="btn btn-sm btn-primary">
-                            <span>Create New Admin</span>
-                        </button>
-                    </div>
-
-                    <!-- Collapsible Create Admin Form -->
-                    <div id="createAdminFormCard" class="hidden bg-slate-850 p-4 rounded-xl border border-amber-500/40 space-y-3.5 shadow-lg">
-                        <div class="flex items-center justify-between border-b border-slate-800 pb-2">
-                            <h4 class="text-xs font-bold uppercase tracking-wider text-amber-400 flex items-center space-x-1.5">
-                                <span>Create Delegated Admin Account</span>
-                            </h4>
-                            <button onclick="toggleCreateAdminForm(false)" class="text-xs text-slate-400 hover:text-white">&times; Cancel</button>
-                        </div>
-
-                        <div id="createAdminAlert" class="hidden p-2.5 rounded-lg text-xs font-medium"></div>
-
-                        <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                            <div>
-                                <label class="block text-[11px] font-semibold text-slate-300 mb-1">Admin Username</label>
-                                <input id="newAdminUsername" type="text" placeholder="e.g., prof_rossi"
-                                    class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500 font-mono">
-                            </div>
-                            <div>
-                                <label class="block text-[11px] font-semibold text-slate-300 mb-1">Admin Password</label>
-                                <input id="newAdminPassword" type="password" placeholder="Minimum 4 characters"
-                                    class="w-full bg-slate-900 border border-slate-700 rounded-lg px-3 py-1.5 text-xs text-white focus:outline-none focus:border-amber-500 font-mono">
-                            </div>
-                        </div>
-
-                        <div>
-                            <div class="flex items-center justify-between mb-2">
-                                <label class="block text-[11px] font-semibold text-slate-300">Delegated Permissions</label>
-                                <div class="space-x-1 text-[11px]">
-                                    <button onclick="applyPermissionPreset('all')" class="text-amber-400 hover:underline">All</button>
-                                    <span class="text-slate-600">|</span>
-                                    <button onclick="applyPermissionPreset('execute_only')" class="text-amber-400 hover:underline">Execution Only</button>
-                                    <span class="text-slate-600">|</span>
-                                    <button onclick="applyPermissionPreset('none')" class="text-slate-400 hover:underline">Clear</button>
-                                </div>
-                            </div>
-
-                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
-                                <label class="flex items-start space-x-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer hover:border-slate-700">
-                                    <input type="checkbox" id="perm_can_execute" checked class="mt-0.5 rounded text-amber-500">
-                                    <div>
-                                        <div class="font-bold text-slate-200 text-[11px]">Execute Submissions</div>
-                                        <div class="text-[11px] text-slate-400">Launch student programs on physical robot</div>
-                                    </div>
-                                </label>
-                                <label class="flex items-start space-x-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer hover:border-slate-700">
-                                    <input type="checkbox" id="perm_can_emergency_stop" checked class="mt-0.5 rounded text-amber-500">
-                                    <div>
-                                        <div class="font-bold text-slate-200 text-[11px]">Emergency Halt &amp; Reset</div>
-                                        <div class="text-[11px] text-slate-400">Trigger hardware E-Stop and reset latch</div>
-                                    </div>
-                                </label>
-                                <label class="flex items-start space-x-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer hover:border-slate-700">
-                                    <input type="checkbox" id="perm_can_edit_config" class="mt-0.5 rounded text-amber-500">
-                                    <div>
-                                        <div class="font-bold text-slate-200 text-[11px]">Robot Configuration</div>
-                                        <div class="text-[11px] text-slate-400">Change robot IP and active model</div>
-                                    </div>
-                                </label>
-                                <label class="flex items-start space-x-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer hover:border-slate-700">
-                                    <input type="checkbox" id="perm_can_manage_examples" class="mt-0.5 rounded text-amber-500">
-                                    <div>
-                                        <div class="font-bold text-slate-200 text-[11px]">Manage Examples</div>
-                                        <div class="text-[11px] text-slate-400">Upload and edit shared student examples</div>
-                                    </div>
-                                </label>
-                                <label class="flex items-start space-x-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer hover:border-slate-700">
-                                    <input type="checkbox" id="perm_can_manage_students" checked class="mt-0.5 rounded text-amber-500">
-                                    <div>
-                                        <div class="font-bold text-slate-200 text-[11px]">Manage Students</div>
-                                        <div class="text-[11px] text-slate-400">Approve/reject student registrations</div>
-                                    </div>
-                                </label>
-                                <label class="flex items-start space-x-2 p-2 rounded-lg bg-slate-900 border border-slate-800 cursor-pointer hover:border-slate-700">
-                                    <input type="checkbox" id="perm_can_direct_send" class="mt-0.5 rounded text-amber-500">
-                                    <div>
-                                        <div class="font-bold text-slate-200 text-[11px]">Direct Code Dispatch</div>
-                                        <div class="text-[11px] text-slate-400">Directly execute custom admin scripts</div>
-                                    </div>
-                                </label>
-                            </div>
-                        </div>
-
-                        <div class="flex items-center justify-end space-x-2 pt-2">
-                            <button onclick="toggleCreateAdminForm(false)" class="btn btn-sm">Cancel</button>
-                            <button onclick="submitCreateAdmin()" class="btn btn-sm btn-primary">Save Admin</button>
-                        </div>
+                    <div class="p-3.5 bg-slate-850 rounded-xl border border-slate-800">
+                        <span class="text-xs font-bold text-amber-300 uppercase tracking-wider">Superadmin Delegation Console</span>
+                        <p class="text-[11px] text-slate-400 mt-0.5">Teachers come from Active Directory and appear here after their first sign-in. Untick a permission to take it away.</p>
                     </div>
 
                     <div id="adminsListTable" class="space-y-2">
@@ -2819,7 +2710,7 @@ print("Gripper test finished.")
                         checkRobotPing();
                     } else if (data.type === 'examples_updated') {
                         fetchAdminExamples();
-                    } else if (data.type === 'new_user_registered' || data.type === 'user_status_changed') {
+                    } else if (data.type === 'user_status_changed') {
                         fetchAdminUsers();
                     } else if (data.type === 'workspace_files_updated') {
                         RepoUI.workingCopyChanged(data.owner, data.project, data.files || []);
@@ -3461,7 +3352,7 @@ print("Gripper test finished.")
         }
 
         function switchUsersTab(tab) {
-            const tabs = ['pending', 'approved', 'admins', 'explorer'];
+            const tabs = ['approved', 'admins', 'explorer'];
             tabs.forEach(t => {
                 const btn = document.getElementById(`tabBtn${t.charAt(0).toUpperCase() + t.slice(1)}`);
                 const container = document.getElementById(`users${t.charAt(0).toUpperCase() + t.slice(1)}Container`);
@@ -3501,39 +3392,12 @@ print("Gripper test finished.")
         }
 
         function renderUsersLists(users) {
-            const pending = users.filter(u => u.status === "pending");
-            const approved = users.filter(u => u.status === "approved" && u.role === "student");
-
-            const badge = document.getElementById("pendingUsersBadge");
-            const tabPendingCount = document.getElementById("tabPendingCount");
-            if (badge) {
-                badge.innerText = pending.length;
-                if (pending.length > 0) badge.classList.remove("hidden");
-                else badge.classList.add("hidden");
-            }
-            if (tabPendingCount) tabPendingCount.innerText = pending.length;
-
-            const pendingContainer = document.getElementById("usersPendingContainer");
-            if (pending.length === 0) {
-                pendingContainer.innerHTML = '<div class="p-6 text-xs text-slate-500 text-center">No pending student approval requests.</div>';
-            } else {
-                pendingContainer.innerHTML = pending.map(u => `
-                    <div class="p-3 bg-slate-850 rounded-xl border border-slate-800 flex items-center justify-between gap-3">
-                        <div>
-                            <div class="text-xs font-bold text-white font-mono">${escapeHtml(u.username)}</div>
-                            <div class="text-[11px] text-slate-400">Registered: ${new Date(u.created_at).toLocaleString()}</div>
-                        </div>
-                        <div class="flex items-center space-x-2">
-                            <button onclick="approveUser(${u.id})" class="btn btn-sm btn-primary">Approve</button>
-                            <button onclick="rejectUser(${u.id})" class="btn btn-sm">Reject</button>
-                        </div>
-                    </div>
-                `).join("");
-            }
+            // Students, including the trusted ones (they hold the admin role)
+            const approved = users.filter(u => u.role === "student" || u.is_trusted);
 
             const approvedContainer = document.getElementById("usersApprovedContainer");
             if (approved.length === 0) {
-                approvedContainer.innerHTML = '<div class="p-6 text-xs text-slate-500 text-center">No student accounts.</div>';
+                approvedContainer.innerHTML = '<div class="p-6 text-xs text-slate-500 text-center">No student has signed in yet.</div>';
             } else {
                 approvedContainer.innerHTML = approved.map(u => {
                     const isTrusted = !!u.is_trusted;
@@ -3553,78 +3417,17 @@ print("Gripper test finished.")
                                         <span class="text-xs font-bold text-white font-mono">${escapeHtml(u.username)}</span>
                                         ${trustedBadge}
                                     </div>
-                                    <div class="text-[11px] text-slate-400 mt-0.5">Created: ${new Date(u.created_at).toLocaleDateString()}</div>
+                                    <div class="text-[11px] text-slate-400 mt-0.5">First sign-in: ${new Date(u.created_at).toLocaleDateString()}</div>
                                 </div>
                             </div>
                             <div class="flex items-center space-x-2">
                                 ${trustBtn}
                                 <button onclick="openExplorerForStudent('${escapeHtml(u.username)}')" class="px-2.5 py-1 bg-sky-900/60 hover:bg-sky-800 text-sky-300 text-xs font-semibold rounded border border-sky-700/80 transition">View Code</button>
-                                <button onclick="deleteUserAccount(${u.id}, '${escapeHtml(u.username)}')" class="p-1 px-2 text-rose-400 hover:text-rose-300 text-xs">Delete</button>
                             </div>
                         </div>
                     `;
                 }).join("");
             }
-        }
-
-        async function approveUser(id) {
-            try {
-                let res = await fetch(`/api/admin/users/${id}/approve`, {
-                    method: "POST",
-                    headers: { 'Authorization': `Bearer ${currentAdminToken}` }
-                });
-                if (!res.ok) {
-                    res = await fetch(`/api/admin/users/${id}/status`, {
-                        method: "POST",
-                        headers: { 'Authorization': `Bearer ${currentAdminToken}`, 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ status: 'approved' })
-                    });
-                }
-                if (res.ok) {
-                    showActionToast("Student approved.");
-                } else {
-                    const data = await res.json().catch(() => ({}));
-                    showActionToast(data.detail || "Approval failed.");
-                }
-            } catch (err) {
-                showActionToast("Error approving student: " + err.message);
-            }
-            fetchAdminUsers();
-        }
-
-        async function rejectUser(id) {
-            try {
-                let res = await fetch(`/api/admin/users/${id}/reject`, {
-                    method: "POST",
-                    headers: { 'Authorization': `Bearer ${currentAdminToken}` }
-                });
-                if (!res.ok) {
-                    res = await fetch(`/api/admin/users/${id}/status`, {
-                        method: "POST",
-                        headers: { 'Authorization': `Bearer ${currentAdminToken}`, 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ status: 'rejected' })
-                    });
-                }
-                if (res.ok) {
-                    showActionToast("Registration rejected.");
-                } else {
-                    const data = await res.json().catch(() => ({}));
-                    showActionToast(data.detail || "Rejection failed.");
-                }
-            } catch (err) {
-                showActionToast("Error rejecting: " + err.message);
-            }
-            fetchAdminUsers();
-        }
-
-        async function deleteUserAccount(id, username) {
-            if (!confirm(`Delete user account "${username}"?`)) return;
-            await fetch(`/api/admin/users/${id}`, {
-                method: "DELETE",
-                headers: { 'Authorization': `Bearer ${currentAdminToken}` }
-            });
-            fetchAdminUsers();
-            showActionToast(`User "${username}" deleted.`);
         }
 
         async function toggleTrustedStudent(userId, makeTrusted) {
@@ -3686,67 +3489,43 @@ print("Gripper test finished.")
                                 ${badge}
                             </div>
                             <div class="text-[11px] text-slate-400 mt-1">
-                                Perms: ${isSuper ? 'Full System Authority (*)' : (a.permissions || []).join(', ') || 'None'}
+                                ${isSuper ? 'Full System Authority (*)' : permissionBoxes(a)}
                             </div>
                         </div>
-                        ${!isSuper ? `<button onclick="deleteUserAccount(${a.id}, '${escapeHtml(a.username)}')" class="p-1 px-2 text-rose-400 hover:text-rose-300 text-xs">Delete</button>` : ''}
                     </div>
                 `;
             }).join("");
         }
 
-        function toggleCreateAdminForm(show = null) {
-            const card = document.getElementById("createAdminFormCard");
-            if (!card) return;
-            if (show === null) card.classList.toggle("hidden");
-            else if (show) card.classList.remove("hidden");
-            else card.classList.add("hidden");
+        const ADMIN_PERMISSIONS = {
+            can_execute: 'Execute', can_emergency_stop: 'E-Stop', can_edit_config: 'Robot config',
+            can_manage_examples: 'Examples', can_direct_send: 'Direct send'
+        };
+
+        function permissionBoxes(admin) {
+            const granted = admin.permissions || [];
+            return `<div class="flex flex-wrap gap-x-3 gap-y-1" data-admin-perms="${admin.id}">` +
+                Object.entries(ADMIN_PERMISSIONS).map(([key, label]) => `
+                    <label class="flex items-center space-x-1 cursor-pointer">
+                        <input type="checkbox" value="${key}" ${granted.includes(key) || granted.includes('*') ? 'checked' : ''} onchange="saveAdminPermissions(${admin.id})">
+                        <span>${label}</span>
+                    </label>`).join('') + '</div>';
         }
 
-        function applyPermissionPreset(preset) {
-            const perms = ['can_execute', 'can_emergency_stop', 'can_edit_config', 'can_manage_examples', 'can_manage_students', 'can_direct_send'];
-            perms.forEach(p => {
-                const el = document.getElementById(`perm_${p}`);
-                if (!el) return;
-                if (preset === 'all') el.checked = true;
-                else if (preset === 'none') el.checked = false;
-                else if (preset === 'execute_only') el.checked = (p === 'can_execute' || p === 'can_emergency_stop');
-            });
-        }
-
-        async function submitCreateAdmin() {
-            const u = document.getElementById("newAdminUsername").value.trim();
-            const p = document.getElementById("newAdminPassword").value;
-            const perms = [];
-            ['can_execute', 'can_emergency_stop', 'can_edit_config', 'can_manage_examples', 'can_manage_students', 'can_direct_send'].forEach(k => {
-                if (document.getElementById(`perm_${k}`)?.checked) perms.push(k);
-            });
-
-            if (!u || p.length < 4) {
-                notify("Username is required and password must have at least 4 characters.");
-                return;
-            }
-
+        async function saveAdminPermissions(userId) {
+            const permissions = [...document.querySelectorAll(`[data-admin-perms="${userId}"] input:checked`)].map(el => el.value);
             try {
-                const res = await fetch("/api/admin/create-admin", {
-                    method: "POST",
-                    headers: {
-                        "Content-Type": "application/json",
-                        "Authorization": `Bearer ${currentAdminToken}`
-                    },
-                    body: JSON.stringify({ username: u, password: p, permissions: perms })
+                const res = await fetch(`/api/admin/users/${userId}/permissions`, {
+                    method: 'PUT',
+                    headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${currentAdminToken}` },
+                    body: JSON.stringify({ permissions })
                 });
-                if (res.ok) {
-                    showActionToast(`Admin "${u}" created.`);
-                    toggleCreateAdminForm(false);
-                    fetchAdminUsers();
-                } else {
-                    const err = await res.json();
-                    notify("Error: " + err.detail);
-                }
+                if (res.ok) showActionToast("Permissions updated.");
+                else notify((await res.json()).detail || "Failed to update permissions");
             } catch (e) {
                 notify("Network error: " + e.message);
             }
+            fetchAdminsTable();
         }
 
         // --- Student Code Explorer ---
